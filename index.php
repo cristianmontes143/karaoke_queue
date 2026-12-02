@@ -64,7 +64,8 @@ $initialPayload = json_encode([
                                 <strong id="playerErrorTitle">Video cannot be embedded</strong>
                                 <p class="muted small" id="playerErrorMsg">The uploader restricted embedded playback for this video.</p>
                                 <div class="overlay-actions">
-                                    <a id="playerOpenYtLink" href="#" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">Open on YouTube</a>
+                                    <button type="button" id="playerTryAltBtn" class="btn btn-secondary btn-sm">🔄 Try Another Version</button>
+                                    <a id="playerOpenYtLink" href="#" target="_blank" rel="noopener" class="btn btn-outline btn-sm">Open on YouTube ↗</a>
                                     <button type="button" id="playerSkipErrBtn" class="btn btn-primary btn-sm">⏭ Next Song</button>
                                 </div>
                             </div>

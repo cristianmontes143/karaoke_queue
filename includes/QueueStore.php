@@ -884,6 +884,41 @@ class QueueStore
         return $this->formatState($data);
     }
 
+    public function replaceSongVideo(string $id, string $youtubeUrl, string $artist = '', string $duration = '', string $clientToken = ''): array
+    {
+        $youtubeId = self::extractYoutubeId($youtubeUrl);
+        if ($youtubeId === '') {
+            throw new InvalidArgumentException('Valid YouTube URL required.');
+        }
+        $normalizedUrl = 'https://www.youtube.com/watch?v=' . $youtubeId;
+
+        $data = $this->withLock(function (array $data) use ($id, $youtubeId, $normalizedUrl, $artist, $duration) {
+            $found = false;
+            foreach ($data['items'] as &$item) {
+                if (($item['id'] ?? '') === $id) {
+                    $item['youtube_id'] = $youtubeId;
+                    $item['youtube_url'] = $normalizedUrl;
+                    if ($artist !== '') {
+                        $item['artist'] = mb_substr($artist, 0, 80);
+                    }
+                    if ($duration !== '') {
+                        $item['duration'] = mb_substr($duration, 0, 16);
+                    }
+                    $found = true;
+                    break;
+                }
+            }
+            unset($item);
+
+            if (!$found) {
+                throw new InvalidArgumentException('Song not found.');
+            }
+            return $data;
+        });
+
+        return $this->formatState($data, $clientToken);
+    }
+
     public function deleteSong(string $id): array
     {
         $data = $this->withLock(function (array $data) use ($id) {

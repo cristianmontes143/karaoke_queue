@@ -272,23 +272,75 @@
             if (errOverlay) errOverlay.classList.add('hidden');
         }
 
-        function showErrorOverlay(song, code) {
+        const failedVideosBySong = new Map();
+        let findingAltForSongId = null;
+
+        function recordFailedVideo(song) {
+            if (!song || !song.id) return [];
+            let set = failedVideosBySong.get(song.id);
+            if (!set) {
+                set = new Set();
+                failedVideosBySong.set(song.id, set);
+            }
+            if (song.youtube_id) set.add(song.youtube_id);
+            return Array.from(set);
+        }
+
+        async function tryFindAlternative(song, auto = false) {
+            if (!song || !song.id || findingAltForSongId === song.id) return;
+            const failedIds = recordFailedVideo(song);
+            if (auto && failedIds.length > 3) {
+                showErrorOverlay(song, 150, 'Could not find an embeddable version automatically. Try opening on YouTube or skipping.');
+                return;
+            }
+
+            findingAltForSongId = song.id;
+            showErrorOverlay(song, 150, '🔄 Embedding blocked by owner — searching YouTube for a playable karaoke version...', true);
+
+            try {
+                const res = await apiPost({
+                    action: 'find_alternative',
+                    id: song.id,
+                    failed_ids: failedIds,
+                });
+                if (res.replaced) {
+                    showToast('🔄 Switched to a playable karaoke version!');
+                } else {
+                    showErrorOverlay(song, 150);
+                }
+            } catch (err) {
+                showErrorOverlay(song, 150, err.message || 'No other embeddable version found. Open on YouTube or skip to the next song.');
+            } finally {
+                findingAltForSongId = null;
+            }
+        }
+
+        function showErrorOverlay(song, code, customMsg = '', isSearching = false) {
             const errOverlay = document.getElementById('playerErrorOverlay');
             if (!errOverlay) return;
             const titleEl = document.getElementById('playerErrorTitle');
             const msgEl = document.getElementById('playerErrorMsg');
             const linkEl = document.getElementById('playerOpenYtLink');
+            const tryAltBtn = document.getElementById('playerTryAltBtn');
 
             if (titleEl) {
-                titleEl.textContent = (code === 101 || code === 150)
-                    ? 'Embedding disabled by video owner'
-                    : 'Unable to play this YouTube video';
+                if (isSearching) {
+                    titleEl.textContent = 'Finding a playable karaoke track...';
+                } else {
+                    titleEl.textContent = (code === 101 || code === 150)
+                        ? 'Embedding disabled by video owner'
+                        : 'Unable to play this YouTube video';
+                }
             }
             if (msgEl) {
-                msgEl.textContent = 'You can open it directly on YouTube or skip to the next queued song.';
+                msgEl.textContent = customMsg || 'Click "Try Another Version" to swap automatically, open on YouTube, or skip to the next song.';
             }
             if (linkEl && song?.youtube_url) {
                 linkEl.href = song.youtube_url;
+            }
+            if (tryAltBtn) {
+                tryAltBtn.disabled = isSearching;
+                tryAltBtn.textContent = isSearching ? 'Searching...' : '🔄 Try Another Version';
             }
             errOverlay.classList.remove('hidden');
         }
@@ -367,15 +419,20 @@
             const isSilentGuest = page === 'guest';
 
             if (!player) {
+                const playerVars = {
+                    autoplay: 1,
+                    mute: isSilentGuest ? 1 : 0,
+                    rel: 0,
+                    modestbranding: 1,
+                    playsinline: 1,
+                };
+                if (window.location && /^https?:\/\//i.test(window.location.origin)) {
+                    playerVars.origin = window.location.origin;
+                }
+
                 player = new window.YT.Player('stagePlayerMount', {
                     videoId,
-                    playerVars: {
-                        autoplay: 1,
-                        mute: isSilentGuest ? 1 : 0,
-                        rel: 0,
-                        modestbranding: 1,
-                        playsinline: 1,
-                    },
+                    playerVars,
                     events: {
                         onReady: (e) => {
                             playerReady = true;
@@ -407,7 +464,13 @@
                             }
                         },
                         onError: (e) => {
-                            showErrorOverlay(appState?.now_singing, e.data);
+                            const currentSong = appState?.now_singing;
+                            // Error 100 (removed), 101 / 150 (embed disabled) -> auto-swap to another embeddable version!
+                            if (currentSong && (e.data === 101 || e.data === 150 || e.data === 100)) {
+                                tryFindAlternative(currentSong, true);
+                            } else {
+                                showErrorOverlay(currentSong, e.data);
+                            }
                         },
                     },
                 });
@@ -461,6 +524,7 @@
             const playNowBtn = document.getElementById('autoNextNowBtn');
             const cancelBtn = document.getElementById('autoNextCancelBtn');
             const skipErrBtn = document.getElementById('playerSkipErrBtn');
+            const tryAltBtn = document.getElementById('playerTryAltBtn');
 
             if (playNowBtn) {
                 playNowBtn.addEventListener('click', () => {
@@ -472,6 +536,12 @@
                 cancelBtn.addEventListener('click', () => {
                     clearCountdown();
                     showToast('Auto-advance cancelled for this song.');
+                });
+            }
+            if (tryAltBtn) {
+                tryAltBtn.addEventListener('click', () => {
+                    const song = appState?.now_singing;
+                    if (song) tryFindAlternative(song, false);
                 });
             }
             if (skipErrBtn) {

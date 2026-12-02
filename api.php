@@ -137,6 +137,56 @@ try {
             ]);
             break;
 
+        case 'find_alternative':
+            $songId = trim((string) ($input['id'] ?? ''));
+            $failedIds = is_array($input['failed_ids'] ?? null) ? array_values(array_map('strval', $input['failed_ids'])) : [];
+            $curState = $store->getState($clientToken);
+            $target = $curState['now_singing'] ?? null;
+            if (!$target || ($target['id'] ?? '') !== $songId) {
+                jsonResponse(['ok' => true, 'replaced' => false, 'state' => $curState]);
+            }
+
+            if (!empty($target['youtube_id']) && !in_array($target['youtube_id'], $failedIds, true)) {
+                $failedIds[] = (string) $target['youtube_id'];
+            }
+
+            // Clean noisy parentheses/tags from title so we find other embeddable uploaders
+            $rawTitle = (string) ($target['title'] ?? '');
+            $cleanTitle = preg_replace('/[\(\[\{].*?[\)\]\}]/', ' ', $rawTitle) ?? $rawTitle;
+            $cleanTitle = preg_replace('/\b(hd|official|lyrics?|karaoke|videoke|instrumental|version|music\s*video)\b/i', ' ', $cleanTitle) ?? $cleanTitle;
+            $cleanTitle = trim(preg_replace('/\s+/', ' ', $cleanTitle) ?? $cleanTitle);
+            if ($cleanTitle === '') {
+                $cleanTitle = $rawTitle;
+            }
+
+            $searchData = $ytSearch->search($cleanTitle, true, 5, $failedIds);
+            $alt = $searchData['results'][0] ?? null;
+
+            if (!$alt) {
+                jsonResponse([
+                    'ok' => false,
+                    'replaced' => false,
+                    'error' => 'No other embeddable karaoke version was found for this song.',
+                ], 404);
+            }
+
+            $newState = $store->replaceSongVideo(
+                $songId,
+                (string) $alt['url'],
+                (string) ($alt['channel'] ?? ''),
+                (string) ($alt['duration'] ?? ''),
+                $clientToken
+            );
+
+            jsonResponse([
+                'ok' => true,
+                'replaced' => true,
+                'alternative' => $alt,
+                'message' => 'Switched to a playable karaoke version!',
+                'state' => $newState,
+            ]);
+            break;
+
         case 'cheer':
             $id = (string) ($input['id'] ?? '');
             $state = $store->cheerSong($id);

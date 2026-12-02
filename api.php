@@ -113,6 +113,46 @@ try {
             ]);
             break;
 
+        case 'join_duet':
+            $id = (string) ($input['id'] ?? '');
+            $partner = (string) ($input['partner'] ?? '');
+            $result = $store->joinDuet($id, $partner, $clientToken, isHostAuthenticated());
+            jsonResponse([
+                'ok' => true,
+                'message' => 'Joined the duet!',
+                'item' => $result['item'],
+                'state' => $result['state'],
+            ]);
+            break;
+
+        case 'vote_skip':
+            $songId = trim((string) ($input['song_id'] ?? ''));
+            $result = $store->voteSkipCurrent($songId, $clientToken, isHostAuthenticated());
+            jsonResponse([
+                'ok' => true,
+                'skipped' => $result['skipped'],
+                'votes' => $result['votes'],
+                'threshold' => $result['threshold'],
+                'message' => $result['skipped']
+                    ? '⏭ Crowd voted to skip — moving to next singer!'
+                    : "🗳️ Skip vote recorded ({$result['votes']}/{$result['threshold']})",
+                'state' => $result['state'],
+            ]);
+            break;
+
+        case 'broadcast':
+            requireHost();
+            $message = (string) ($input['message'] ?? '');
+            $emoji = (string) ($input['emoji'] ?? '📣');
+            $result = $store->sendBroadcast($message, $emoji);
+            jsonResponse([
+                'ok' => true,
+                'broadcast' => $result['broadcast'],
+                'message' => '📣 Announcement flashed on TV!',
+                'state' => $result['state'],
+            ]);
+            break;
+
         case 'tv_control':
             $cmd = (string) ($input['cmd'] ?? '');
             $sender = (string) ($input['sender'] ?? '');
@@ -292,6 +332,13 @@ try {
             }
             $state = $store->moveQueuedSong($id, $direction);
             jsonResponse(['ok' => true, 'state' => $state]);
+            break;
+
+        case 'reorder':
+            requireHost();
+            $ids = is_array($input['ids'] ?? null) ? $input['ids'] : [];
+            $state = $store->reorderQueue($ids);
+            jsonResponse(['ok' => true, 'message' => 'Queue order updated.', 'state' => $state]);
             break;
 
         case 'edit':

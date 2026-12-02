@@ -13,6 +13,7 @@ $isHost = !empty($_SESSION['karaoke_is_host']);
 $store = new QueueStore($config, $roomCode);
 $initialState = $store->getState('', $isHost);
 $partyTitle = $initialState['settings']['party_title'] ?? $config['app_name'];
+$activeTheme = $initialState['settings']['theme'] ?? 'neon';
 
 $initialPayload = json_encode([
     'room' => $roomCode,
@@ -25,10 +26,13 @@ $initialPayload = json_encode([
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#ec4899">
+    <link rel="manifest" href="manifest.json">
+    <link rel="icon" href="assets/icons/icon.svg" type="image/svg+xml">
     <title>Host Panel — <?= htmlspecialchars($partyTitle, ENT_QUOTES, 'UTF-8') ?></title>
     <link rel="stylesheet" href="assets/css/style.css">
 </head>
-<body data-page="host">
+<body data-page="host" data-theme="<?= htmlspecialchars($activeTheme, ENT_QUOTES, 'UTF-8') ?>">
     <div class="bg-glow bg-glow-1" aria-hidden="true"></div>
     <div class="bg-glow bg-glow-2" aria-hidden="true"></div>
 
@@ -92,6 +96,7 @@ $initialPayload = json_encode([
                             </div>
                         </div>
 
+                        <div class="muted small" style="margin: -6px 0 12px;">💡 Tip: Drag the <strong>⋮⋮</strong> handle on any song card to reorder the queue.</div>
                         <div id="hostUpcomingList" class="queue-list"></div>
                         <div id="hostHistoryList" class="queue-list hidden"></div>
                     </section>
@@ -135,6 +140,25 @@ $initialPayload = json_encode([
 
                     <section class="panel">
                         <div class="panel-header">
+                            <h2>📣 Flash TV Announcement</h2>
+                            <span class="badge badge-cyan">Live Pop-Up</span>
+                        </div>
+                        <form id="broadcastForm" class="form-stack" autocomplete="off">
+                            <div class="broadcast-presets">
+                                <button type="button" class="btn btn-outline btn-xs" data-bc-preset="🎂 Happy Birthday!! 🎉">🎂 Birthday</button>
+                                <button type="button" class="btn btn-outline btn-xs" data-bc-preset="🍕 Food &amp; drinks are ready!">🍕 Food Ready</button>
+                                <button type="button" class="btn btn-outline btn-xs" data-bc-preset="🍻 Cheers everyone!!">🍻 Cheers!</button>
+                                <button type="button" class="btn btn-outline btn-xs" data-bc-preset="⏰ Last 3 songs of the night!">⏰ Last Call</button>
+                            </div>
+                            <div class="yt-search-row">
+                                <input type="text" id="broadcastInput" maxlength="120" placeholder="Type a flash message for the TV screen..." required>
+                                <button type="submit" class="btn btn-primary btn-sm">📣 Flash</button>
+                            </div>
+                        </form>
+                    </section>
+
+                    <section class="panel">
+                        <div class="panel-header">
                             <h2>⚙️ Room Settings</h2>
                         </div>
                         <form id="settingsForm" class="form-stack">
@@ -156,6 +180,10 @@ $initialPayload = json_encode([
                                     <input type="number" id="settingAvgMin" name="avg_song_minutes" min="1" max="15">
                                 </div>
                             </div>
+                            <div class="form-group">
+                                <label for="settingSkipThreshold">🗳️ Crowd Skip Votes Needed (0 = disabled)</label>
+                                <input type="number" id="settingSkipThreshold" name="skip_vote_threshold" min="0" max="10" value="3">
+                            </div>
                             <label class="checkbox-inline">
                                 <input type="checkbox" id="settingFairRotation" name="fair_rotation" checked>
                                 <span><strong>Fair-Play Round-Robin</strong> (rotate singers so newcomers don't wait behind back-to-back songs)</span>
@@ -164,6 +192,16 @@ $initialPayload = json_encode([
                                 <input type="checkbox" id="settingLockGuestControls" name="lock_guest_controls">
                                 <span><strong>🔒 Lock TV Remote &amp; Skip</strong> (only Host or the current singer can pause/skip/restart the TV)</span>
                             </label>
+                            <div class="form-group">
+                                <label>🎨 Live Party Theme (Updates TV &amp; All Phones)</label>
+                                <div class="theme-picker" id="themePicker">
+                                    <button type="button" class="theme-swatch" data-set-theme="neon"><span class="swatch-dot swatch-neon"></span> Neon Club</button>
+                                    <button type="button" class="theme-swatch" data-set-theme="gold"><span class="swatch-dot swatch-gold"></span> KTV Gold</button>
+                                    <button type="button" class="theme-swatch" data-set-theme="sunset"><span class="swatch-dot swatch-sunset"></span> Sunset</button>
+                                    <button type="button" class="theme-swatch" data-set-theme="cyber"><span class="swatch-dot swatch-cyber"></span> Cyber Cyan</button>
+                                    <button type="button" class="theme-swatch" data-set-theme="rose"><span class="swatch-dot swatch-rose"></span> Midnight Rose</button>
+                                </div>
+                            </div>
                             <button type="submit" class="btn btn-secondary btn-block">Save Settings</button>
                         </form>
                     </section>
@@ -173,6 +211,7 @@ $initialPayload = json_encode([
                             <h2>🧹 Queue Tools</h2>
                         </div>
                         <div class="tool-buttons">
+                            <button type="button" id="openRecapBtn" class="btn btn-secondary btn-sm">🏆 Party Recap</button>
                             <button type="button" id="clearHistoryBtn" class="btn btn-outline btn-sm">Clear Sung History</button>
                             <button type="button" id="resetQueueBtn" class="btn btn-danger btn-sm">Reset Entire Queue</button>
                         </div>
@@ -181,6 +220,22 @@ $initialPayload = json_encode([
             </div>
         </div>
     </main>
+
+    <!-- End-of-Night Party Recap Modal -->
+    <div id="recapModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="recapModalTitle">
+        <div class="modal-backdrop" data-close-modal></div>
+        <div class="modal-card recap-modal-card">
+            <div class="modal-header">
+                <h3 id="recapModalTitle">🏆 Tonight's Karaoke Recap</h3>
+                <button type="button" class="icon-btn" data-close-modal aria-label="Close">✕</button>
+            </div>
+            <div id="recapContent"></div>
+            <div class="modal-actions" style="margin-top: 16px;">
+                <button type="button" class="btn btn-ghost btn-sm" data-close-modal>Close</button>
+                <button type="button" id="copyRecapBtn" class="btn btn-primary btn-sm">📋 Copy Recap for Group Chat</button>
+            </div>
+        </div>
+    </div>
 
     <!-- Edit Song Modal -->
     <div id="editModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">

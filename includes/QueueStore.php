@@ -50,9 +50,11 @@ class QueueStore
         return [
             'settings' => [
                 'party_title' => $defaultTitle,
+                'theme' => 'neon',
                 'is_paused' => false,
                 'fair_rotation' => true,
                 'lock_guest_controls' => false,
+                'skip_vote_threshold' => 3,
                 'max_per_singer' => (int) ($this->config['default_max_per_singer'] ?? 5),
                 'avg_song_minutes' => (int) ($this->config['avg_song_minutes'] ?? 4),
                 'announcement' => 'Scan QR or search YouTube to add songs & react live!',
@@ -62,6 +64,7 @@ class QueueStore
             'sfx' => [],
             'last_score' => null,
             'remote_cmd' => null,
+            'broadcast' => null,
             'playback' => null,
             'updated_at' => (int) round(microtime(true) * 1000),
         ];
@@ -184,9 +187,11 @@ class QueueStore
     {
         $settings = array_merge([
             'party_title' => $this->roomCode === 'MAIN' ? 'Karaoke Queue' : 'Room ' . $this->roomCode . ' Karaoke',
+            'theme' => 'neon',
             'is_paused' => false,
             'fair_rotation' => true,
             'lock_guest_controls' => false,
+            'skip_vote_threshold' => 3,
             'max_per_singer' => (int) ($this->config['default_max_per_singer'] ?? 5),
             'avg_song_minutes' => (int) ($this->config['avg_song_minutes'] ?? 4),
             'announcement' => 'Scan QR or search YouTube to add songs & react live!',
@@ -201,9 +206,12 @@ class QueueStore
         foreach ($data['items'] as $item) {
             $status = $item['status'] ?? 'queued';
             $itemToken = (string) ($item['client_token'] ?? '');
+            $skipVoters = is_array($item['skip_voters'] ?? null) ? $item['skip_voters'] : [];
             $publicItem = $item;
-            unset($publicItem['client_token']);
+            unset($publicItem['client_token'], $publicItem['skip_voters']);
             $publicItem['can_cancel'] = ($status === 'queued' && $clientToken !== '' && $itemToken !== '' && hash_equals($itemToken, $clientToken));
+            $publicItem['skip_votes_count'] = count($skipVoters);
+            $publicItem['has_voted_skip'] = ($clientToken !== '' && in_array($clientToken, $skipVoters, true));
 
             if ($status === 'singing' && $nowSinging === null) {
                 $nowSinging = $publicItem;
@@ -320,6 +328,48 @@ class QueueStore
             $playback = null;
         }
 
+        $completedHistory = array_values(array_filter($history, static fn($h) => ($h['status'] ?? '') === 'completed'));
+        $highestScoreSong = null;
+        $mostReactedSong = null;
+        $totalReactions = 0;
+
+        foreach ($completedHistory as $h) {
+            $ch = max(0, (int) ($h['cheers'] ?? 0));
+            $sc = max(0, (int) ($h['score'] ?? 0));
+            $totalReactions += $ch;
+            if ($sc > 0 && ($highestScoreSong === null || $sc > $highestScoreSong['score'])) {
+                $highestScoreSong = [
+                    'singer' => $h['singer'] ?? '',
+                    'title' => $h['title'] ?? '',
+                    'score' => $sc,
+                ];
+            }
+            if ($ch > 0 && ($mostReactedSong === null || $ch > $mostReactedSong['cheers'])) {
+                $mostReactedSong = [
+                    'singer' => $h['singer'] ?? '',
+                    'title' => $h['title'] ?? '',
+                    'cheers' => $ch,
+                ];
+            }
+        }
+        if ($nowSinging) {
+            $totalReactions += max(0, (int) ($nowSinging['cheers'] ?? 0));
+        }
+
+        $recap = [
+            'total_songs' => count($completedHistory),
+            'unique_singers' => count($leaderboard),
+            'total_reactions' => $totalReactions,
+            'top_singers' => array_slice($leaderboard, 0, 3),
+            'highest_score_song' => $highestScoreSong,
+            'most_reacted_song' => $mostReactedSong,
+        ];
+
+        $broadcast = is_array($data['broadcast'] ?? null) ? $data['broadcast'] : null;
+        if ($broadcast && ((int) ($broadcast['created_at_ms'] ?? 0)) < ($nowMs - 14000)) {
+            $broadcast = null;
+        }
+
         return [
             'room' => $this->roomCode,
             'can_control_stage' => $this->canControlStageData($data, $isHost, $clientToken),
@@ -328,10 +378,12 @@ class QueueStore
             'upcoming' => $upcoming,
             'history' => array_slice($history, 0, 50),
             'leaderboard' => array_slice($leaderboard, 0, 20),
+            'recap' => $recap,
             'reactions' => array_slice($recentReactions, -40),
             'sfx' => array_slice($recentSfx, -12),
             'last_score' => $lastScore,
             'remote_cmd' => $remoteCmd,
+            'broadcast' => $broadcast,
             'playback' => $playback,
             'server_time_ms' => $nowMs,
             'stats' => [
@@ -373,6 +425,7 @@ class QueueStore
         $duration = trim((string) ($input['duration'] ?? ''));
         $forceQueue = !empty($input['force_queue']);
         $allowDuplicate = !empty($input['allow_duplicate']);
+        $duetOpen = !empty($input['duet_open']) || mb_strtolower($keyNote) === 'duet';
         $token = mb_substr(trim($clientToken !== '' ? $clientToken : (string) ($input['client_token'] ?? '')), 0, 64);
 
         if ($singer === '' || mb_strlen($singer) > 60) {
@@ -403,7 +456,7 @@ class QueueStore
         $startedImmediately = false;
         $autoStartFirst = (bool) ($this->config['auto_start_first'] ?? true);
 
-        $data = $this->withLock(function (array $data) use ($singer, $title, $artist, $keyNote, $youtubeUrl, $youtubeId, $duration, $isHost, $forceQueue, $allowDuplicate, $token, $autoStartFirst, &$createdItem, &$startedImmediately) {
+        $data = $this->withLock(function (array $data) use ($singer, $title, $artist, $keyNote, $youtubeUrl, $youtubeId, $duration, $duetOpen, $isHost, $forceQueue, $allowDuplicate, $token, $autoStartFirst, &$createdItem, &$startedImmediately) {
             if (!$isHost && !empty($data['settings']['is_paused'])) {
                 throw new RuntimeException('The karaoke queue is currently paused by the host.');
             }
@@ -457,6 +510,7 @@ class QueueStore
                 'youtube_id' => $youtubeId,
                 'duration' => mb_substr($duration, 0, 16),
                 'status' => $shouldStartNow ? 'singing' : 'queued',
+                'duet_open' => $duetOpen,
                 'cheers' => 0,
                 'reaction_counts' => [],
                 'client_token' => $token,
@@ -510,6 +564,200 @@ class QueueStore
             'item' => $publicCreated,
             'started_immediately' => $startedImmediately,
             'state' => $this->formatState($data, $token, $isHost),
+        ];
+    }
+
+    public function joinDuet(string $id, string $partnerName, string $clientToken = '', bool $isHost = false): array
+    {
+        $partnerName = mb_substr(trim($partnerName), 0, 36);
+        if ($partnerName === '') {
+            throw new InvalidArgumentException('Please enter your name first to join the duet.');
+        }
+
+        $joinedSong = null;
+
+        $data = $this->withLock(function (array $data) use ($id, $partnerName, &$joinedSong) {
+            $found = false;
+            foreach ($data['items'] as &$item) {
+                if (($item['id'] ?? '') === $id) {
+                    $found = true;
+                    if (!in_array($item['status'] ?? '', ['queued', 'singing'], true)) {
+                        throw new RuntimeException('This song is no longer active.');
+                    }
+                    if (empty($item['duet_open'])) {
+                        throw new RuntimeException('This duet already has a partner!');
+                    }
+                    $curSinger = trim((string) ($item['singer'] ?? ''));
+                    if (mb_strtolower($curSinger) === mb_strtolower($partnerName)) {
+                        throw new RuntimeException('You are already singing this song!');
+                    }
+                    $item['singer'] = mb_substr($curSinger . ' & ' . $partnerName, 0, 60);
+                    $item['duet_open'] = false;
+                    $item['duet_partner'] = $partnerName;
+                    if (stripos((string) ($item['key_note'] ?? ''), 'duet') === false) {
+                        $item['key_note'] = 'Duet';
+                    }
+                    $joinedSong = $item;
+                    unset($joinedSong['client_token']);
+                    break;
+                }
+            }
+            unset($item);
+
+            if (!$found) {
+                throw new InvalidArgumentException('Song not found.');
+            }
+            return $data;
+        });
+
+        return [
+            'item' => $joinedSong,
+            'state' => $this->formatState($data, $clientToken, $isHost),
+        ];
+    }
+
+    public function reorderQueue(array $orderedIds): array
+    {
+        $data = $this->withLock(function (array $data) use ($orderedIds) {
+            $queuedById = [];
+            $queuedIndices = [];
+            foreach ($data['items'] as $idx => $item) {
+                if (($item['status'] ?? '') === 'queued') {
+                    $queuedById[$item['id']] = $item;
+                    $queuedIndices[] = $idx;
+                }
+            }
+
+            if (empty($queuedIndices)) {
+                return $data;
+            }
+
+            $reordered = [];
+            $placed = [];
+            foreach ($orderedIds as $rawId) {
+                $id = (string) $rawId;
+                if (isset($queuedById[$id]) && !isset($placed[$id])) {
+                    $reordered[] = $queuedById[$id];
+                    $placed[$id] = true;
+                }
+            }
+            // Append any queued items not in $orderedIds (e.g. concurrently added)
+            foreach ($queuedById as $id => $item) {
+                if (!isset($placed[$id])) {
+                    $reordered[] = $item;
+                }
+            }
+
+            foreach ($queuedIndices as $pos => $itemIdx) {
+                if (isset($reordered[$pos])) {
+                    $data['items'][$itemIdx] = $reordered[$pos];
+                }
+            }
+
+            return $data;
+        });
+
+        return $this->formatState($data, '', true);
+    }
+
+    public function sendBroadcast(string $message, string $emoji = '📣'): array
+    {
+        $message = mb_substr(trim($message), 0, 120);
+        if ($message === '') {
+            throw new InvalidArgumentException('Please enter a message to broadcast on TV.');
+        }
+        $emoji = mb_substr(trim($emoji), 0, 8);
+        if ($emoji === '') {
+            $emoji = '📣';
+        }
+
+        $event = null;
+        $data = $this->withLock(function (array $data) use ($message, $emoji, &$event) {
+            $event = [
+                'id' => 'bc_' . bin2hex(random_bytes(5)),
+                'message' => $message,
+                'emoji' => $emoji,
+                'created_at_ms' => (int) round(microtime(true) * 1000),
+            ];
+            $data['broadcast'] = $event;
+            return $data;
+        });
+
+        return [
+            'broadcast' => $event,
+            'state' => $this->formatState($data, '', true),
+        ];
+    }
+
+    public function voteSkipCurrent(string $songId, string $clientToken, bool $isHost = false): array
+    {
+        $clientToken = trim($clientToken);
+        if ($clientToken === '') {
+            throw new InvalidArgumentException('Device token required to vote.');
+        }
+
+        $skipped = false;
+        $votesCount = 0;
+        $threshold = 3;
+
+        $data = $this->withLock(function (array $data) use ($songId, $clientToken, &$skipped, &$votesCount, &$threshold) {
+            $threshold = (int) ($data['settings']['skip_vote_threshold'] ?? 3);
+            if ($threshold <= 0) {
+                throw new RuntimeException('Vote to Skip is disabled by the Host.');
+            }
+
+            $now = time();
+            $foundIdx = null;
+            foreach ($data['items'] as $idx => $item) {
+                if (($item['status'] ?? '') === 'singing' && ($songId === '' || ($item['id'] ?? '') === $songId)) {
+                    $foundIdx = $idx;
+                    break;
+                }
+            }
+
+            if ($foundIdx === null) {
+                throw new InvalidArgumentException('That song is no longer on stage.');
+            }
+
+            $voters = is_array($data['items'][$foundIdx]['skip_voters'] ?? null)
+                ? $data['items'][$foundIdx]['skip_voters']
+                : [];
+
+            if (in_array($clientToken, $voters, true)) {
+                throw new RuntimeException('You already voted to skip this song!');
+            }
+
+            $voters[] = $clientToken;
+            $data['items'][$foundIdx]['skip_voters'] = $voters;
+            $votesCount = count($voters);
+
+            if ($votesCount >= $threshold) {
+                $skipped = true;
+                $data['items'][$foundIdx]['status'] = 'skipped';
+                $data['items'][$foundIdx]['finished_at'] = $now;
+
+                $nextSong = null;
+                foreach ($data['items'] as &$qItem) {
+                    if (($qItem['status'] ?? '') === 'queued') {
+                        $qItem['status'] = 'singing';
+                        $qItem['started_at'] = $now;
+                        $nextSong = $qItem;
+                        break;
+                    }
+                }
+                unset($qItem);
+
+                $this->resetPlaybackForSong($data, $nextSong);
+            }
+
+            return $data;
+        });
+
+        return [
+            'skipped' => $skipped,
+            'votes' => $votesCount,
+            'threshold' => $threshold,
+            'state' => $this->formatState($data, $clientToken, $isHost),
         ];
     }
 
@@ -1208,6 +1456,12 @@ class QueueStore
                     $data['settings']['party_title'] = mb_substr($title, 0, 60);
                 }
             }
+            if (isset($input['theme'])) {
+                $theme = strtolower(trim((string) $input['theme']));
+                if (in_array($theme, ['neon', 'gold', 'sunset', 'cyber', 'rose'], true)) {
+                    $data['settings']['theme'] = $theme;
+                }
+            }
             if (isset($input['announcement'])) {
                 $data['settings']['announcement'] = mb_substr(trim((string) $input['announcement']), 0, 160);
             }
@@ -1227,6 +1481,10 @@ class QueueStore
             if (isset($input['avg_song_minutes'])) {
                 $mins = (int) $input['avg_song_minutes'];
                 $data['settings']['avg_song_minutes'] = max(1, min(15, $mins));
+            }
+            if (isset($input['skip_vote_threshold'])) {
+                $thresh = (int) $input['skip_vote_threshold'];
+                $data['settings']['skip_vote_threshold'] = max(0, min(10, $thresh));
             }
             return $data;
         });

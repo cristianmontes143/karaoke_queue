@@ -51,6 +51,7 @@ $roomQuery = $roomCode !== 'MAIN' ? ('?room=' . rawurlencode($roomCode)) : '';
 $store = new QueueStore($config, $roomCode);
 $initialState = $store->getState();
 $partyTitle = $initialState['settings']['party_title'] ?? $config['app_name'];
+$activeTheme = $initialState['settings']['theme'] ?? 'neon';
 
 $forwardedProto = strtolower(trim(explode(',', (string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? ''))[0]));
 $isHttps = ($forwardedProto === 'https') || (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off');
@@ -74,13 +75,23 @@ $initialPayload = json_encode([
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#ec4899">
+    <link rel="manifest" href="manifest.json">
+    <link rel="icon" href="assets/icons/icon.svg" type="image/svg+xml">
     <title>TV Display — <?= htmlspecialchars($partyTitle, ENT_QUOTES, 'UTF-8') ?></title>
     <link rel="stylesheet" href="assets/css/style.css">
 </head>
-<body data-page="tv" class="tv-body">
+<body data-page="tv" data-theme="<?= htmlspecialchars($activeTheme, ENT_QUOTES, 'UTF-8') ?>" class="tv-body">
     <div class="bg-glow bg-glow-1" aria-hidden="true"></div>
     <div class="bg-glow bg-glow-2" aria-hidden="true"></div>
+    <canvas id="confettiCanvas" class="confetti-canvas" aria-hidden="true"></canvas>
     <div id="reactionLayer" class="reaction-layer reaction-layer-tv" aria-hidden="true"></div>
+
+    <!-- Host Flash Broadcast Banner -->
+    <div id="tvBroadcastBanner" class="tv-broadcast-banner hidden" role="alert" aria-live="assertive">
+        <span class="tv-bc-emoji" id="tvBcEmoji">📣</span>
+        <span class="tv-bc-msg" id="tvBcMsg">Announcement</span>
+    </div>
 
     <!-- Remote Control OSD Indicator -->
     <div id="tvOsdToast" class="tv-osd hidden" aria-live="polite"></div>

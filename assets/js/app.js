@@ -1148,12 +1148,14 @@
                 buttonEl.textContent = 'Adding...';
             }
 
+            const openDuet = Boolean(document.getElementById('ytOpenDuet')?.checked);
             const res = await apiPost({
                 action: 'add',
                 singer,
                 title: vid.title,
                 artist: vid.channel || 'YouTube Karaoke',
-                key_note: 'YouTube Karaoke',
+                key_note: openDuet ? 'Duet' : 'YouTube Karaoke',
+                duet_open: openDuet,
                 youtube_url: vid.url,
                 duration: vid.duration || '',
             });
@@ -1185,6 +1187,575 @@
     async function queueYouTubeResult(index, buttonEl) {
         return queueVideoObject(ytSearchResults[index], buttonEl);
     }
+
+    // ==================== THEME, TURN ALERT & PARTY RECAP ====================
+    const THEME_COLORS = {
+        neon: '#ec4899',
+        gold: '#f59e0b',
+        sunset: '#f97316',
+        cyber: '#06b6d4',
+        rose: '#e11d48',
+    };
+
+    function applyTheme(theme) {
+        const valid = THEME_COLORS[theme] ? theme : 'neon';
+        if (document.body.dataset.theme !== valid) {
+            document.body.dataset.theme = valid;
+        }
+        const metaTheme = document.querySelector('meta[name="theme-color"]');
+        if (metaTheme) metaTheme.setAttribute('content', THEME_COLORS[valid]);
+
+        document.querySelectorAll('[data-set-theme]').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.setTheme === valid);
+        });
+    }
+
+    const TurnAlert = (() => {
+        let lastAlertKey = '';
+        let dismissedKey = '';
+
+        function singerMatchesMe(song) {
+            if (!song) return false;
+            if (song.can_cancel) return true;
+            const me = getSavedSinger().toLowerCase();
+            if (!me) return false;
+            const parts = String(song.singer || '').toLowerCase().split('&').map((s) => s.trim());
+            return parts.includes(me);
+        }
+
+        function check(state) {
+            if (page !== 'guest' || !state) return;
+            const banner = document.getElementById('turnAlertBanner');
+            const iconEl = document.getElementById('turnAlertIcon');
+            const titleEl = document.getElementById('turnAlertTitle');
+            const msgEl = document.getElementById('turnAlertMsg');
+            if (!banner) return;
+
+            const singing = state.now_singing;
+            const onDeck = state.upcoming?.[0] || null;
+
+            let key = '';
+            let mode = '';
+            let song = null;
+
+            if (singing && singerMatchesMe(singing)) {
+                key = `stage:${singing.id}`;
+                mode = 'stage';
+                song = singing;
+            } else if (onDeck && singerMatchesMe(onDeck)) {
+                key = `deck:${onDeck.id}`;
+                mode = 'deck';
+                song = onDeck;
+            }
+
+            if (!key || key === dismissedKey) {
+                banner.classList.add('hidden');
+                return;
+            }
+
+            banner.classList.toggle('on-stage', mode === 'stage');
+            if (iconEl) iconEl.textContent = mode === 'stage' ? '🎤' : '⚡';
+            if (titleEl) {
+                titleEl.textContent = mode === 'stage'
+                    ? "IT'S YOUR TURN ON STAGE!"
+                    : "YOU'RE UP NEXT (#1 ON DECK)!";
+            }
+            if (msgEl) {
+                msgEl.textContent = mode === 'stage'
+                    ? `Grab the mic — "${song.title}" is playing now!`
+                    : `Get ready! "${song.title}" starts right after the current song.`;
+            }
+            banner.classList.remove('hidden');
+
+            if (key !== lastAlertKey) {
+                lastAlertKey = key;
+                try {
+                    if (typeof navigator.vibrate === 'function') {
+                        navigator.vibrate(mode === 'stage' ? [220, 90, 220, 90, 320] : [160, 80, 160]);
+                    }
+                } catch {
+                    // ignore vibration restrictions
+                }
+            }
+        }
+
+        function dismiss() {
+            dismissedKey = lastAlertKey;
+            const banner = document.getElementById('turnAlertBanner');
+            if (banner) banner.classList.add('hidden');
+        }
+
+        return { check, dismiss };
+    })();
+
+    function buildRecapText(state) {
+        const recap = state?.recap || {};
+        const title = state?.settings?.party_title || 'Karaoke Night';
+        const lines = [
+            `🎤 ${title}${roomCode !== 'MAIN' ? ` (Room ${roomCode})` : ''} — Party Recap!`,
+            `🎶 Songs Sung: ${recap.total_songs || 0} | 🧑 Singers: ${recap.unique_singers || 0} | 🔥 Reactions: ${recap.total_reactions || 0}`,
+        ];
+        if (Array.isArray(recap.top_singers) && recap.top_singers.length > 0) {
+            lines.push('', '👑 Top Singers:');
+            recap.top_singers.forEach((s, i) => {
+                const medal = i === 0 ? '🥇' : (i === 1 ? '🥈' : '🥉');
+                lines.push(`${medal} ${s.singer} — ${s.best_score ? `Score ${s.best_score}/100` : `${s.total_reactions} reactions`} (${s.songs_sung} song${s.songs_sung === 1 ? '' : 's'})`);
+            });
+        }
+        if (recap.highest_score_song) {
+            lines.push('', `🏆 Highest Score: ${recap.highest_score_song.singer} (${recap.highest_score_song.score}/100) — "${recap.highest_score_song.title}"`);
+        }
+        if (recap.most_reacted_song) {
+            lines.push(`🔥 Crowd Favorite: ${recap.most_reacted_song.singer} (${recap.most_reacted_song.cheers} reactions) — "${recap.most_reacted_song.title}"`);
+        }
+        return lines.join('\n');
+    }
+
+    function renderRecapModal() {
+        const container = document.getElementById('recapContent');
+        if (!container || !appState) return;
+        const recap = appState.recap || {};
+        const top3 = Array.isArray(recap.top_singers) ? recap.top_singers : [];
+
+        container.innerHTML = `
+            <div class="recap-stats-grid">
+                <div class="recap-stat">
+                    <strong>${Number(recap.total_songs || 0)}</strong>
+                    <span>Songs Sung</span>
+                </div>
+                <div class="recap-stat">
+                    <strong>${Number(recap.unique_singers || 0)}</strong>
+                    <span>Singers</span>
+                </div>
+                <div class="recap-stat">
+                    <strong>${Number(recap.total_reactions || 0)}</strong>
+                    <span>Crowd Reactions</span>
+                </div>
+            </div>
+            ${top3.length > 0 ? `
+                <div class="recap-section-title">👑 Top Singers Tonight</div>
+                <div class="recap-awards">
+                    ${top3.map((s, i) => `
+                        <div class="recap-award">
+                            <div>
+                                <strong>${i === 0 ? '🥇' : (i === 1 ? '🥈' : '🥉')} ${escapeHtml(s.singer)}</strong>
+                                <div class="muted small">${s.songs_sung} song${s.songs_sung === 1 ? '' : 's'} • 🔥 ${s.total_reactions} reactions</div>
+                            </div>
+                            ${s.best_score ? `<span class="score-pill">🏆 ${s.best_score}</span>` : ''}
+                        </div>
+                    `).join('')}
+                </div>
+            ` : `<div class="empty-state" style="padding:20px;"><strong>No finished songs yet tonight!</strong><p class="small">Complete a song to generate awards and scores.</p></div>`}
+            ${(recap.highest_score_song || recap.most_reacted_song) ? `
+                <div class="recap-section-title">🌟 Night Awards</div>
+                <div class="recap-awards">
+                    ${recap.highest_score_song ? `
+                        <div class="recap-award">
+                            <div>
+                                <strong>🏆 Highest Videoke Score</strong>
+                                <div class="muted small">${escapeHtml(recap.highest_score_song.singer)} — ${escapeHtml(recap.highest_score_song.title)}</div>
+                            </div>
+                            <span class="score-pill">${recap.highest_score_song.score}/100</span>
+                        </div>
+                    ` : ''}
+                    ${recap.most_reacted_song ? `
+                        <div class="recap-award">
+                            <div>
+                                <strong>🔥 Most-Reacted Performance</strong>
+                                <div class="muted small">${escapeHtml(recap.most_reacted_song.singer)} — ${escapeHtml(recap.most_reacted_song.title)}</div>
+                            </div>
+                            <span class="badge badge-accent">🔥 ${recap.most_reacted_song.cheers}</span>
+                        </div>
+                    ` : ''}
+                </div>
+            ` : ''}
+        `;
+    }
+
+    // ==================== CONFETTI EXPLOSION, HYPE METER & FLASH BROADCAST ====================
+    const ConfettiBurst = (() => {
+        let particles = [];
+        let animId = null;
+
+        function fire(count = 130) {
+            const canvas = document.getElementById('confettiCanvas');
+            if (!canvas) return;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return;
+
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+
+            const colors = ['#ec4899', '#22d3ee', '#fde047', '#a855f7', '#34d399', '#fb923c', '#ffffff'];
+            for (let i = 0; i < count; i++) {
+                const fromLeft = i % 2 === 0;
+                particles.push({
+                    x: fromLeft ? canvas.width * 0.15 : canvas.width * 0.85,
+                    y: canvas.height * 0.72,
+                    vx: (fromLeft ? 1 : -1) * (3 + Math.random() * 11) + (Math.random() - 0.5) * 6,
+                    vy: -(9 + Math.random() * 13),
+                    size: 6 + Math.random() * 7,
+                    color: colors[Math.floor(Math.random() * colors.length)],
+                    rot: Math.random() * Math.PI * 2,
+                    vrot: (Math.random() - 0.5) * 0.28,
+                    alpha: 1,
+                });
+            }
+
+            if (animId) return;
+            const step = () => {
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                particles = particles.filter((p) => p.alpha > 0.02 && p.y < canvas.height + 40);
+                for (const p of particles) {
+                    p.x += p.vx;
+                    p.y += p.vy;
+                    p.vy += 0.34;
+                    p.vx *= 0.99;
+                    p.rot += p.vrot;
+                    if (p.y > canvas.height * 0.78) p.alpha -= 0.02;
+
+                    ctx.save();
+                    ctx.globalAlpha = Math.max(0, p.alpha);
+                    ctx.translate(p.x, p.y);
+                    ctx.rotate(p.rot);
+                    ctx.fillStyle = p.color;
+                    ctx.fillRect(-p.size / 2, -p.size / 3, p.size, p.size * 0.65);
+                    ctx.restore();
+                }
+                if (particles.length > 0) {
+                    animId = requestAnimationFrame(step);
+                } else {
+                    ctx.clearRect(0, 0, canvas.width, canvas.height);
+                    animId = null;
+                }
+            };
+            animId = requestAnimationFrame(step);
+        }
+
+        return { fire };
+    })();
+
+    const HypeTracker = (() => {
+        const HYPE_GOAL = 15;
+        let lastSongId = null;
+        let lastMilestone = 0;
+        let seeded = false;
+
+        function seed(nowSinging) {
+            seeded = true;
+            if (nowSinging && nowSinging.id) {
+                lastSongId = nowSinging.id;
+                lastMilestone = Math.floor(Number(nowSinging.cheers || 0) / HYPE_GOAL);
+            }
+        }
+
+        function check(nowSinging) {
+            if (page !== 'tv') return;
+            if (!nowSinging || !nowSinging.id) {
+                lastSongId = null;
+                lastMilestone = 0;
+                return;
+            }
+            const cheers = Number(nowSinging.cheers || 0);
+            const milestone = Math.floor(cheers / HYPE_GOAL);
+            if (!seeded) {
+                seed(nowSinging);
+                return;
+            }
+            if (nowSinging.id !== lastSongId) {
+                lastSongId = nowSinging.id;
+                lastMilestone = milestone;
+                return;
+            }
+            if (milestone > lastMilestone) {
+                lastMilestone = milestone;
+                ConfettiBurst.fire(150);
+                const osd = document.getElementById('tvOsdToast');
+                if (osd) {
+                    osd.textContent = `🔥🔥🔥 ${nowSinging.singer} IS ON FIRE!! (${cheers} reactions!)`;
+                    osd.classList.remove('hidden');
+                    setTimeout(() => osd.classList.add('hidden'), 3200);
+                }
+            }
+        }
+
+        return { seed, check, HYPE_GOAL };
+    })();
+
+    const FlashBroadcast = (() => {
+        let lastBcId = null;
+        let hideTimer = null;
+
+        function seed(bc) {
+            if (bc && bc.id) lastBcId = bc.id;
+        }
+
+        function playAttentionChime() {
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                const ctx = new AudioCtx();
+                const now = ctx.currentTime;
+                [659.25, 880].forEach((freq, i) => {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(freq, now + i * 0.14);
+                    gain.gain.setValueAtTime(0.001, now + i * 0.14);
+                    gain.gain.linearRampToValueAtTime(0.18, now + i * 0.14 + 0.02);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.14 + 0.45);
+                    osc.connect(gain).connect(ctx.destination);
+                    osc.start(now + i * 0.14);
+                    osc.stop(now + i * 0.14 + 0.5);
+                });
+                setTimeout(() => ctx.close().catch(() => {}), 1100);
+            } catch {
+                // ignore
+            }
+        }
+
+        function sync(bc) {
+            if (page !== 'tv' || !bc || !bc.id || bc.id === lastBcId) return;
+            lastBcId = bc.id;
+
+            const banner = document.getElementById('tvBroadcastBanner');
+            const emojiEl = document.getElementById('tvBcEmoji');
+            const msgEl = document.getElementById('tvBcMsg');
+            if (!banner) return;
+
+            if (emojiEl) emojiEl.textContent = bc.emoji || '📣';
+            if (msgEl) msgEl.textContent = bc.message || '';
+            banner.classList.remove('hidden');
+            playAttentionChime();
+
+            if (hideTimer) clearTimeout(hideTimer);
+            hideTimer = setTimeout(() => banner.classList.add('hidden'), 8500);
+        }
+
+        return { seed, sync };
+    })();
+
+    // ==================== INTERACTIVE SPIN-THE-KARAOKE-WHEEL ====================
+    const KaraokeWheel = (() => {
+        const VIBES = [
+            { label: 'OPM Hugot', query: 'OPM hugot karaoke', color: '#ec4899' },
+            { label: '90s Pop', query: '90s pop hits karaoke', color: '#8b5cf6' },
+            { label: 'Rock Anthems', query: 'classic rock anthem karaoke', color: '#06b6d4' },
+            { label: 'Power Ballads', query: 'power ballad karaoke', color: '#f59e0b' },
+            { label: 'Pinoy Rock', query: 'OPM rock classics karaoke', color: '#10b981' },
+            { label: '2000s Hits', query: '2000s throwbacks karaoke', color: '#f97316' },
+            { label: 'Love Duets', query: 'best karaoke duets', color: '#e11d48' },
+            { label: 'Rap / Hip-Hop', query: 'classic hip hop rap karaoke', color: '#6366f1' },
+        ];
+
+        const DARES = [
+            { label: 'Pick a Duet!', text: '🎭 Dare: Pick a random Duet Partner!', color: '#ec4899' },
+            { label: 'Crowd Picks!', text: '🎭 Dare: Let the crowd pick your next song!', color: '#8b5cf6' },
+            { label: 'Funny Accent', text: '🎭 Dare: Sing the first verse in a dramatic voice!', color: '#06b6d4' },
+            { label: 'High-Five All', text: '🎭 Dare: High-five everyone before starting!', color: '#f59e0b' },
+            { label: 'Stand Up!', text: '🎭 Dare: Stand up & perform like a concert!', color: '#10b981' },
+            { label: 'Dedicate Song', text: '🎭 Dare: Dedicate this song to someone here!', color: '#f97316' },
+            { label: 'Eyes Closed', text: '🎭 Dare: Sing the chorus with your eyes closed!', color: '#e11d48' },
+            { label: 'Free Pass!', text: '🎭 Dare: Free Pass — Singer\'s Choice! 👑', color: '#6366f1' },
+        ];
+
+        let mode = 'vibe';
+        let angle = 0;
+        let spinning = false;
+        let lastWinner = null;
+
+        function getItems() {
+            return mode === 'dare' ? DARES : VIBES;
+        }
+
+        function playTick(pitch = 680) {
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                const ctx = new AudioCtx();
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'triangle';
+                osc.frequency.value = pitch;
+                gain.gain.setValueAtTime(0.08, ctx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.045);
+                osc.connect(gain).connect(ctx.destination);
+                osc.start();
+                osc.stop(ctx.currentTime + 0.05);
+                setTimeout(() => ctx.close().catch(() => {}), 120);
+            } catch {
+                // ignore
+            }
+        }
+
+        function draw() {
+            const canvas = document.getElementById('wheelCanvas');
+            if (!canvas) return;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return;
+
+            const items = getItems();
+            const n = items.length;
+            const cx = canvas.width / 2;
+            const cy = canvas.height / 2;
+            const r = cx - 8;
+            const slice = (Math.PI * 2) / n;
+
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            items.forEach((item, i) => {
+                const start = angle + i * slice;
+                const end = start + slice;
+
+                ctx.beginPath();
+                ctx.moveTo(cx, cy);
+                ctx.arc(cx, cy, r, start, end);
+                ctx.closePath();
+                ctx.fillStyle = item.color;
+                ctx.fill();
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = 'rgba(9, 8, 20, 0.7)';
+                ctx.stroke();
+
+                ctx.save();
+                ctx.translate(cx, cy);
+                ctx.rotate(start + slice / 2);
+                ctx.textAlign = 'right';
+                ctx.fillStyle = '#ffffff';
+                ctx.font = 'bold 13px "Segoe UI", system-ui, sans-serif';
+                ctx.shadowColor = 'rgba(0,0,0,0.6)';
+                ctx.shadowBlur = 4;
+                ctx.fillText(item.label, r - 14, 5);
+                ctx.restore();
+            });
+
+            // Center cap
+            ctx.beginPath();
+            ctx.arc(cx, cy, 24, 0, Math.PI * 2);
+            ctx.fillStyle = '#120e29';
+            ctx.fill();
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = '#fde047';
+            ctx.stroke();
+
+            ctx.fillStyle = '#ffffff';
+            ctx.font = '18px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('🎤', cx, cy + 1);
+        }
+
+        function spin() {
+            if (spinning) return;
+            spinning = true;
+            lastWinner = null;
+
+            const spinBtn = document.getElementById('spinWheelBtn');
+            const resBox = document.getElementById('wheelResultBox');
+            if (spinBtn) { spinBtn.disabled = true; spinBtn.textContent = 'Spinning...'; }
+            if (resBox) resBox.classList.add('hidden');
+
+            const items = getItems();
+            const slice = (Math.PI * 2) / items.length;
+            const startAngle = angle;
+            const extraSpins = (5 + Math.random() * 2.5) * Math.PI * 2;
+            const duration = 3600;
+            const startTime = performance.now();
+            let lastSliceIndex = -1;
+
+            const animate = (now) => {
+                const t = Math.min(1, (now - startTime) / duration);
+                const eased = 1 - Math.pow(1 - t, 3);
+                angle = startAngle + extraSpins * eased;
+                draw();
+
+                // Pointer sits at top (-PI/2)
+                const norm = (((-Math.PI / 2 - angle) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+                const curSlice = Math.floor(norm / slice) % items.length;
+                if (curSlice !== lastSliceIndex) {
+                    lastSliceIndex = curSlice;
+                    if (t < 0.96) playTick(520 + (1 - t) * 260);
+                }
+
+                if (t < 1) {
+                    requestAnimationFrame(animate);
+                } else {
+                    spinning = false;
+                    lastWinner = items[curSlice];
+                    playTick(980);
+                    if (spinBtn) { spinBtn.disabled = false; spinBtn.textContent = '🎰 Spin Again!'; }
+                    const labelEl = document.getElementById('wheelResultLabel');
+                    const actBtn = document.getElementById('wheelActionBtn');
+                    if (labelEl) {
+                        labelEl.textContent = mode === 'vibe'
+                            ? `🎶 Vibe: ${lastWinner.label}`
+                            : lastWinner.text;
+                    }
+                    if (actBtn) {
+                        actBtn.textContent = mode === 'vibe'
+                            ? '🔎 Search This Vibe on YouTube'
+                            : '📣 Post Dare to TV Screen';
+                    }
+                    if (resBox) resBox.classList.remove('hidden');
+                }
+            };
+            requestAnimationFrame(animate);
+        }
+
+        function setMode(nextMode) {
+            if (spinning) return;
+            mode = nextMode === 'dare' ? 'dare' : 'vibe';
+            lastWinner = null;
+            document.querySelectorAll('[data-wheel-mode]').forEach((b) => {
+                b.classList.toggle('active', b.dataset.wheelMode === mode);
+            });
+            const resBox = document.getElementById('wheelResultBox');
+            if (resBox) resBox.classList.add('hidden');
+            draw();
+        }
+
+        async function runWinnerAction() {
+            if (!lastWinner) return;
+            if (mode === 'vibe') {
+                closeAllModals();
+                setRequestMode('youtube');
+                const input = document.getElementById('ytQueryInput');
+                if (input) {
+                    input.value = lastWinner.query;
+                    input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+                runYouTubeSearch(lastWinner.query);
+            } else {
+                try {
+                    await LiveReactions.send('star', lastWinner.text.slice(0, 60));
+                    closeAllModals();
+                    showToast('📣 Dare posted to the TV screen!');
+                } catch (err) {
+                    showToast(err.message, true);
+                }
+            }
+        }
+
+        function bind() {
+            const openBtn = document.getElementById('openWheelBtn');
+            const modal = document.getElementById('wheelModal');
+            if (openBtn && modal) {
+                openBtn.addEventListener('click', () => {
+                    modal.classList.remove('hidden');
+                    draw();
+                });
+            }
+            document.querySelectorAll('[data-wheel-mode]').forEach((btn) => {
+                btn.addEventListener('click', () => setMode(btn.dataset.wheelMode));
+            });
+            const spinBtn = document.getElementById('spinWheelBtn');
+            if (spinBtn) spinBtn.addEventListener('click', spin);
+            const actBtn = document.getElementById('wheelActionBtn');
+            if (actBtn) actBtn.addEventListener('click', runWinnerAction);
+        }
+
+        return { bind, draw };
+    })();
 
     // ==================== GUEST PAGE RENDER ====================
     function renderGuestPage() {
@@ -1253,6 +1824,7 @@
                     </div>
                     <div class="stage-actions">
                         ${canControlStage ? `<button type="button" class="btn btn-primary btn-sm" data-stage-next="${escapeHtml(now_singing.id)}">⏭ ${nextSong ? 'Next Song' : 'Finish Song'}</button>` : ''}
+                        ${Number(settings.skip_vote_threshold || 0) > 0 ? `<button type="button" class="btn btn-outline btn-sm" data-vote-skip="${escapeHtml(now_singing.id)}" ${now_singing.has_voted_skip ? 'disabled' : ''} title="Crowd Vote to Skip this track">${now_singing.has_voted_skip ? '✓ Voted Skip' : '🗳️ Vote Skip'} (${Number(now_singing.skip_votes_count || 0)}/${Number(settings.skip_vote_threshold)})</button>` : ''}
                         ${now_singing.youtube_id ? `<button type="button" class="btn btn-outline btn-sm ${isStageFav ? 'is-fav' : ''}" data-song-fav="${escapeHtml(now_singing.youtube_id)}" data-fav-title="${escapeHtml(now_singing.title)}" data-fav-artist="${escapeHtml(now_singing.artist)}" data-fav-duration="${escapeHtml(now_singing.duration || '')}">${isStageFav ? '⭐ Saved' : '☆ Favorite'}</button>` : ''}
                         ${!now_singing.youtube_id ? `<button type="button" class="btn btn-secondary btn-sm" data-find-yt="${escapeHtml(now_singing.title + ' ' + now_singing.artist)}">🔎 Search on YouTube</button>` : ''}
                     </div>
@@ -1335,6 +1907,7 @@
                                 </div>
                             </div>
                             <div class="queue-actions">
+                                ${item.duet_open && !isMine ? `<button type="button" class="btn btn-outline btn-xs duet-btn" data-join-duet="${escapeHtml(item.id)}" title="Join as duet partner!">🤝 Join Duet</button>` : ''}
                                 ${item.can_cancel ? `<button type="button" class="btn btn-danger btn-xs" data-cancel-mine="${escapeHtml(item.id)}" title="Cancel my queued song">✕ Cancel</button>` : ''}
                                 <button type="button" class="cheer-btn" data-cheer="${escapeHtml(item.id)}" title="Hype this song!">
                                     👏 <span>${Number(item.cheers || 0)}</span>
@@ -1448,12 +2021,14 @@
         const sAnn = document.getElementById('settingAnnouncement');
         const sMax = document.getElementById('settingMaxPerSinger');
         const sAvg = document.getElementById('settingAvgMin');
+        const sSkip = document.getElementById('settingSkipThreshold');
         const sFair = document.getElementById('settingFairRotation');
         const sLock = document.getElementById('settingLockGuestControls');
         if (sTitle && activeEl !== sTitle) sTitle.value = settings.party_title || '';
         if (sAnn && activeEl !== sAnn) sAnn.value = settings.announcement || '';
         if (sMax && activeEl !== sMax) sMax.value = String(settings.max_per_singer ?? 5);
         if (sAvg && activeEl !== sAvg) sAvg.value = String(settings.avg_song_minutes ?? 4);
+        if (sSkip && activeEl !== sSkip) sSkip.value = String(settings.skip_vote_threshold ?? 3);
         if (sFair && activeEl !== sFair) sFair.checked = settings.fair_rotation !== false;
         if (sLock && activeEl !== sLock) sLock.checked = Boolean(settings.lock_guest_controls);
 
@@ -1522,7 +2097,8 @@
                 `;
             } else {
                 upEl.innerHTML = upcoming.map((item, idx) => `
-                    <article class="queue-card">
+                    <article class="queue-card" draggable="true" data-drag-id="${escapeHtml(item.id)}">
+                        <span class="drag-handle" title="Drag to reorder">⋮⋮</span>
                         <div class="pos-badge">#${item.position}</div>
                         <div class="queue-info">
                             <div class="queue-song-line">
@@ -1614,6 +2190,29 @@
         const metaEl = document.getElementById('tvStageMeta');
         if (metaEl) {
             if (now_singing) {
+                const cheers = Number(now_singing.cheers || 0);
+                const hypePct = Math.min(100, Math.round((cheers / HypeTracker.HYPE_GOAL) * 100));
+                const isOnFire = hypePct >= 100;
+                const hypeText = isOnFire
+                    ? '🔥🔥🔥 ON FIRE!! 100%'
+                    : (hypePct >= 66 ? `🔥 GOING WILD! ${hypePct}%` : (hypePct >= 30 ? `✨ CROWD LOVING IT! ${hypePct}%` : `🎤 CROWD HYPE ${hypePct}%`));
+                const skipThresh = Number(settings.skip_vote_threshold || 0);
+                const skipVotes = Number(now_singing.skip_votes_count || 0);
+                const skipBadgeHtml = (skipThresh > 0 && skipVotes > 0)
+                    ? `<span class="badge badge-warn">🗳️ Skip ${skipVotes}/${skipThresh}</span>`
+                    : '';
+                const hypeHtml = `
+                    <div class="hype-meter-wrap ${isOnFire ? 'on-fire' : ''}">
+                        <div class="hype-meter-header">
+                            <span>${hypeText}</span>
+                            <span>${cheers} / ${HypeTracker.HYPE_GOAL} to Confetti!</span>
+                        </div>
+                        <div class="hype-meter-track">
+                            <div class="hype-meter-fill" style="width: ${hypePct}%"></div>
+                        </div>
+                    </div>
+                `;
+
                 if (now_singing.youtube_id) {
                     metaEl.innerHTML = `
                         <div class="tv-now-bar">
@@ -1629,10 +2228,12 @@
                                 </div>
                             </div>
                             <div class="stage-meta tv-now-badges">
+                                ${skipBadgeHtml}
                                 <span class="badge badge-cyan">🎵 ${escapeHtml(now_singing.key_note)}</span>
-                                <span class="badge badge-accent">🔥 ${Number(now_singing.cheers || 0)}</span>
+                                <span class="badge badge-accent">🔥 ${cheers}</span>
                             </div>
                         </div>
+                        ${hypeHtml}
                     `;
                 } else {
                     metaEl.innerHTML = `
@@ -1644,9 +2245,11 @@
                         <p class="tv-song-big">${escapeHtml(now_singing.title)}</p>
                         <p class="tv-artist-big" style="margin:0 0 10px;">${escapeHtml(now_singing.artist)}</p>
                         <div class="stage-meta">
+                            ${skipBadgeHtml}
                             <span class="badge badge-cyan">🎵 ${escapeHtml(now_singing.key_note)}</span>
-                            <span class="badge badge-accent">🔥 ${Number(now_singing.cheers || 0)} Cheers</span>
+                            <span class="badge badge-accent">🔥 ${cheers} Cheers</span>
                         </div>
+                        ${hypeHtml}
                     `;
                 }
             } else {
@@ -1718,6 +2321,7 @@
 
     function renderAll() {
         if (appState) {
+            applyTheme(appState.settings?.theme || 'neon');
             if (Array.isArray(appState.reactions)) {
                 LiveReactions.sync(appState.reactions);
             }
@@ -1730,6 +2334,11 @@
             if (appState.remote_cmd) {
                 StagePlayer.handleRemoteCommand(appState.remote_cmd);
             }
+            if (appState.broadcast) {
+                FlashBroadcast.sync(appState.broadcast);
+            }
+            HypeTracker.check(appState.now_singing);
+            TurnAlert.check(appState);
         }
         if (page === 'guest') renderGuestPage();
         else if (page === 'host') renderHostPage();
@@ -1923,7 +2532,47 @@
             });
         }
 
+        KaraokeWheel.bind();
+
+        const dismissTurnBtn = document.getElementById('dismissTurnAlertBtn');
+        if (dismissTurnBtn) {
+            dismissTurnBtn.addEventListener('click', () => TurnAlert.dismiss());
+        }
+
         document.addEventListener('click', async (e) => {
+            const voteSkipBtn = e.target.closest('[data-vote-skip]');
+            if (voteSkipBtn) {
+                const songId = voteSkipBtn.dataset.voteSkip;
+                voteSkipBtn.disabled = true;
+                try {
+                    const res = await apiPost({ action: 'vote_skip', song_id: songId });
+                    showToast(res.message || 'Skip vote recorded.');
+                } catch (err) {
+                    showToast(err.message, true);
+                    voteSkipBtn.disabled = false;
+                }
+                return;
+            }
+
+            const joinDuetBtn = e.target.closest('[data-join-duet]');
+            if (joinDuetBtn) {
+                const singerInput = document.getElementById('singerInput');
+                let partner = (singerInput?.value || getSavedSinger() || '').trim();
+                if (!partner) {
+                    partner = (prompt('Enter your name to join this duet:') || '').trim();
+                }
+                if (!partner) return;
+                saveSinger(partner);
+                if (singerInput) singerInput.value = partner;
+                try {
+                    await apiPost({ action: 'join_duet', id: joinDuetBtn.dataset.joinDuet, partner });
+                    showToast(`🤝 ${partner} joined the duet!`);
+                } catch (err) {
+                    showToast(err.message, true);
+                }
+                return;
+            }
+
             const ytFavBtn = e.target.closest('[data-yt-fav-idx]');
             if (ytFavBtn) {
                 const idx = Number(ytFavBtn.dataset.ytFavIdx);
@@ -2110,6 +2759,36 @@
             });
         }
 
+        const broadcastForm = document.getElementById('broadcastForm');
+        if (broadcastForm) {
+            broadcastForm.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const input = document.getElementById('broadcastInput');
+                const message = (input?.value || '').trim();
+                if (!message) return;
+                try {
+                    await apiPost({ action: 'broadcast', message, emoji: '📣' });
+                    if (input) input.value = '';
+                    showToast('📣 Flash announcement sent to TV!');
+                } catch (err) {
+                    showToast(err.message, true);
+                }
+            });
+        }
+
+        document.querySelectorAll('[data-bc-preset]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+                const message = btn.dataset.bcPreset || '';
+                if (!message) return;
+                try {
+                    await apiPost({ action: 'broadcast', message, emoji: '📣' });
+                    showToast('📣 Flash announcement sent to TV!');
+                } catch (err) {
+                    showToast(err.message, true);
+                }
+            });
+        });
+
         const settingsForm = document.getElementById('settingsForm');
         if (settingsForm) {
             settingsForm.addEventListener('submit', async (e) => {
@@ -2122,6 +2801,7 @@
                         announcement: fd.get('announcement'),
                         max_per_singer: Number(fd.get('max_per_singer')),
                         avg_song_minutes: Number(fd.get('avg_song_minutes')),
+                        skip_vote_threshold: Number(fd.get('skip_vote_threshold')),
                         fair_rotation: Boolean(document.getElementById('settingFairRotation')?.checked),
                         lock_guest_controls: Boolean(document.getElementById('settingLockGuestControls')?.checked),
                     });
@@ -2207,7 +2887,77 @@
             });
         }
 
+        // Drag-and-Drop Queue Reordering in Host Panel
+        const hostUpList = document.getElementById('hostUpcomingList');
+        if (hostUpList) {
+            let draggedId = null;
+
+            hostUpList.addEventListener('dragstart', (e) => {
+                const card = e.target.closest('[data-drag-id]');
+                if (!card) return;
+                draggedId = card.dataset.dragId;
+                card.classList.add('dragging');
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', draggedId);
+            });
+
+            hostUpList.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                const card = e.target.closest('[data-drag-id]');
+                hostUpList.querySelectorAll('.drag-over').forEach((c) => c.classList.remove('drag-over'));
+                if (card && card.dataset.dragId !== draggedId) {
+                    card.classList.add('drag-over');
+                }
+            });
+
+            hostUpList.addEventListener('dragleave', (e) => {
+                const card = e.target.closest('[data-drag-id]');
+                if (card) card.classList.remove('drag-over');
+            });
+
+            hostUpList.addEventListener('drop', async (e) => {
+                e.preventDefault();
+                const targetCard = e.target.closest('[data-drag-id]');
+                hostUpList.querySelectorAll('.drag-over, .dragging').forEach((c) => c.classList.remove('drag-over', 'dragging'));
+                if (!draggedId || !targetCard || targetCard.dataset.dragId === draggedId) return;
+
+                const ids = Array.from(hostUpList.querySelectorAll('[data-drag-id]')).map((el) => el.dataset.dragId);
+                const fromIdx = ids.indexOf(draggedId);
+                const toIdx = ids.indexOf(targetCard.dataset.dragId);
+                if (fromIdx < 0 || toIdx < 0) return;
+
+                ids.splice(fromIdx, 1);
+                ids.splice(toIdx, 0, draggedId);
+                draggedId = null;
+
+                try {
+                    await apiPost({ action: 'reorder', ids });
+                    showToast('↕️ Queue order updated!');
+                } catch (err) {
+                    showToast(err.message, true);
+                }
+            });
+
+            hostUpList.addEventListener('dragend', () => {
+                draggedId = null;
+                hostUpList.querySelectorAll('.drag-over, .dragging').forEach((c) => c.classList.remove('drag-over', 'dragging'));
+            });
+        }
+
         document.addEventListener('click', async (e) => {
+            const themeBtn = e.target.closest('[data-set-theme]');
+            if (themeBtn) {
+                const theme = themeBtn.dataset.setTheme;
+                applyTheme(theme);
+                try {
+                    await apiPost({ action: 'update_settings', theme });
+                    showToast(`🎨 Party theme switched to ${themeBtn.textContent.trim()}!`);
+                } catch (err) {
+                    showToast(err.message, true);
+                }
+                return;
+            }
+
             const hostAction = e.target.closest('[data-host-action]');
             if (hostAction) {
                 const act = hostAction.dataset.hostAction;
@@ -2297,7 +3047,54 @@
         }
     }
 
+    function setupPwa() {
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('sw.js').catch(() => {});
+        }
+        let deferredPrompt = null;
+        const installBtn = document.getElementById('installAppBtn');
+        window.addEventListener('beforeinstallprompt', (e) => {
+            e.preventDefault();
+            deferredPrompt = e;
+            if (installBtn) installBtn.classList.remove('hidden');
+        });
+        if (installBtn) {
+            installBtn.addEventListener('click', async () => {
+                if (!deferredPrompt) return;
+                deferredPrompt.prompt();
+                try {
+                    await deferredPrompt.userChoice;
+                } finally {
+                    deferredPrompt = null;
+                    installBtn.classList.add('hidden');
+                }
+            });
+        }
+    }
+
     function setupSharedEvents() {
+        const openRecapBtn = document.getElementById('openRecapBtn');
+        const recapModal = document.getElementById('recapModal');
+        if (openRecapBtn && recapModal) {
+            openRecapBtn.addEventListener('click', () => {
+                renderRecapModal();
+                recapModal.classList.remove('hidden');
+            });
+        }
+
+        const copyRecapBtn = document.getElementById('copyRecapBtn');
+        if (copyRecapBtn) {
+            copyRecapBtn.addEventListener('click', async () => {
+                const text = buildRecapText(appState);
+                try {
+                    await navigator.clipboard.writeText(text);
+                    showToast('📋 Party recap copied! Paste it into your group chat.');
+                } catch {
+                    prompt('Copy your party recap below:', text);
+                }
+            });
+        }
+
         document.addEventListener('click', async (e) => {
             const tvCmdBtn = e.target.closest('[data-tv-cmd]');
             if (tvCmdBtn) {
@@ -2332,8 +3129,11 @@
     PartySoundboard.seed(appState?.sfx || []);
     ScoreCelebration.seed(appState?.last_score || null);
     StagePlayer.seedRemoteCmd(appState?.remote_cmd || null);
+    FlashBroadcast.seed(appState?.broadcast || null);
+    HypeTracker.seed(appState?.now_singing || null);
     setupTabs();
     setupSharedEvents();
+    setupPwa();
     if (page === 'guest') setupGuestEvents();
     else if (page === 'host') setupHostEvents();
     else if (page === 'tv') setupTvEvents();

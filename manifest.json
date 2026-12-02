@@ -1,0 +1,19 @@
+{
+    "name": "NeonMic Karaoke Queue",
+    "short_name": "Karaoke",
+    "description": "Search YouTube, queue karaoke songs, react live on TV, and control playback from your phone.",
+    "start_url": "./index.php",
+    "scope": "./",
+    "display": "standalone",
+    "orientation": "portrait-primary",
+    "background_color": "#090814",
+    "theme_color": "#ec4899",
+    "icons": [
+        {
+            "src": "assets/icons/icon.svg",
+            "sizes": "any",
+            "type": "image/svg+xml",
+            "purpose": "any maskable"
+        }
+    ]
+}

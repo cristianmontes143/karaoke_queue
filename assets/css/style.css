@@ -19,6 +19,55 @@
     --font-sans: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
 }
 
+/* ==================== LIVE PARTY THEMES ==================== */
+body[data-theme="gold"] {
+    --bg: #0f0b05;
+    --bg-elevated: rgba(31, 24, 12, 0.88);
+    --bg-card: rgba(42, 32, 16, 0.82);
+    --bg-input: rgba(18, 13, 6, 0.88);
+    --border: rgba(251, 191, 36, 0.24);
+    --border-strong: rgba(251, 191, 36, 0.55);
+    --accent-pink: #f59e0b;
+    --accent-violet: #d97706;
+    --accent-cyan: #fde047;
+}
+
+body[data-theme="sunset"] {
+    --bg: #140812;
+    --bg-elevated: rgba(36, 15, 29, 0.86);
+    --bg-card: rgba(48, 20, 38, 0.8);
+    --bg-input: rgba(20, 8, 18, 0.88);
+    --border: rgba(251, 146, 60, 0.24);
+    --border-strong: rgba(249, 115, 22, 0.52);
+    --accent-pink: #f97316;
+    --accent-violet: #ec4899;
+    --accent-cyan: #fde047;
+}
+
+body[data-theme="cyber"] {
+    --bg: #040d17;
+    --bg-elevated: rgba(9, 25, 42, 0.86);
+    --bg-card: rgba(13, 35, 58, 0.8);
+    --bg-input: rgba(5, 15, 26, 0.88);
+    --border: rgba(34, 211, 238, 0.24);
+    --border-strong: rgba(16, 185, 129, 0.5);
+    --accent-pink: #06b6d4;
+    --accent-violet: #10b981;
+    --accent-cyan: #67e8f9;
+}
+
+body[data-theme="rose"] {
+    --bg: #14070d;
+    --bg-elevated: rgba(38, 12, 24, 0.86);
+    --bg-card: rgba(50, 17, 32, 0.8);
+    --bg-input: rgba(20, 7, 13, 0.88);
+    --border: rgba(244, 63, 94, 0.26);
+    --border-strong: rgba(251, 113, 133, 0.55);
+    --accent-pink: #e11d48;
+    --accent-violet: #9f1239;
+    --accent-cyan: #fda4af;
+}
+
 *,
 *::before,
 *::after {
@@ -2135,4 +2184,339 @@ select:focus {
         flex-direction: column;
         gap: 2px;
     }
+}
+
+/* ==================== V3 UPGRADES: TURN ALERT, DUET, THEMES, DRAG & RECAP ==================== */
+.turn-alert {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 14px 18px;
+    border-radius: 16px;
+    margin-bottom: 18px;
+    background: linear-gradient(90deg, rgba(236, 72, 153, 0.28), rgba(34, 211, 238, 0.22));
+    border: 2px solid var(--accent-cyan);
+    box-shadow: 0 0 32px rgba(34, 211, 238, 0.28);
+    animation: turnPulse 1.8s infinite ease-in-out;
+}
+
+.turn-alert.on-stage {
+    border-color: var(--accent-amber);
+    background: linear-gradient(90deg, rgba(251, 191, 36, 0.3), rgba(236, 72, 153, 0.26));
+    box-shadow: 0 0 36px rgba(251, 191, 36, 0.35);
+}
+
+.turn-alert-body {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.turn-alert-icon {
+    font-size: 1.8rem;
+    line-height: 1;
+}
+
+@keyframes turnPulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.008); }
+}
+
+.yt-options-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.duet-btn {
+    background: rgba(34, 211, 238, 0.16);
+    border-color: rgba(34, 211, 238, 0.45);
+    color: #cffafe;
+}
+
+.duet-btn:hover:not(:disabled) {
+    background: rgba(34, 211, 238, 0.3);
+}
+
+/* Host Theme Picker */
+.theme-picker {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.theme-swatch {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text);
+    font-size: 0.82rem;
+    font-weight: 700;
+    font-family: inherit;
+    cursor: pointer;
+    transition: border-color 0.16s ease, transform 0.12s ease, background 0.16s ease;
+}
+
+.theme-swatch:hover {
+    transform: translateY(-1px);
+    border-color: var(--accent-cyan);
+}
+
+.theme-swatch.active {
+    border-color: var(--accent-cyan);
+    background: rgba(34, 211, 238, 0.18);
+    box-shadow: 0 0 14px rgba(34, 211, 238, 0.25);
+}
+
+.swatch-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 999px;
+    display: inline-block;
+}
+
+.swatch-neon { background: linear-gradient(135deg, #ec4899, #22d3ee); }
+.swatch-gold { background: linear-gradient(135deg, #f59e0b, #fde047); }
+.swatch-sunset { background: linear-gradient(135deg, #f97316, #ec4899); }
+.swatch-cyber { background: linear-gradient(135deg, #06b6d4, #10b981); }
+.swatch-rose { background: linear-gradient(135deg, #e11d48, #fda4af); }
+
+/* Host Drag-and-Drop Reordering */
+.drag-handle {
+    cursor: grab;
+    color: var(--text-muted);
+    font-size: 1.15rem;
+    letter-spacing: -2px;
+    padding: 4px 6px;
+    border-radius: 8px;
+    user-select: none;
+    flex-shrink: 0;
+}
+
+.drag-handle:hover {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.queue-card.dragging {
+    opacity: 0.45;
+    border-style: dashed;
+    border-color: var(--accent-cyan);
+}
+
+.queue-card.drag-over {
+    border-color: var(--accent-pink);
+    box-shadow: 0 -3px 0 0 var(--accent-pink);
+}
+
+/* End-of-Night Recap Modal */
+.recap-modal-card {
+    max-width: 580px;
+}
+
+.recap-stats-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin-bottom: 16px;
+}
+
+.recap-stat {
+    text-align: center;
+    padding: 12px 10px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--border);
+}
+
+.recap-stat strong {
+    display: block;
+    font-size: 1.5rem;
+    color: var(--accent-cyan);
+}
+
+.recap-stat span {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+}
+
+.recap-section-title {
+    font-size: 0.8rem;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--accent-amber);
+    margin: 12px 0 8px;
+}
+
+.recap-awards {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.recap-award {
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+/* ==================== V4 UPGRADES: HYPE METER, CONFETTI, WHEEL & BROADCAST ==================== */
+.confetti-canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 62;
+}
+
+.tv-broadcast-banner {
+    position: fixed;
+    top: 22px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 75;
+    max-width: min(92vw, 860px);
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 16px 28px;
+    border-radius: 20px;
+    background: linear-gradient(135deg, rgba(236, 72, 153, 0.96), rgba(139, 92, 246, 0.96));
+    border: 2px solid #fde047;
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6), 0 0 40px rgba(253, 224, 71, 0.35);
+    color: #fff;
+    animation: bcDropIn 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tv-bc-emoji {
+    font-size: 2rem;
+    line-height: 1;
+}
+
+.tv-bc-msg {
+    font-size: clamp(1.15rem, 2.2vw, 1.75rem);
+    font-weight: 900;
+    letter-spacing: -0.01em;
+}
+
+@keyframes bcDropIn {
+    from { opacity: 0; transform: translate(-50%, -24px) scale(0.92); }
+    to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+
+.broadcast-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+/* TV Crowd Hype Meter */
+.hype-meter-wrap {
+    margin-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.hype-meter-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.78rem;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: #fbcfe8;
+}
+
+.hype-meter-track {
+    width: 100%;
+    height: 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.1);
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.hype-meter-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--accent-cyan), var(--accent-pink), #fde047);
+    transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hype-meter-wrap.on-fire .hype-meter-fill {
+    box-shadow: 0 0 18px rgba(253, 224, 71, 0.85);
+    animation: hypeGlow 1s infinite alternate;
+}
+
+.hype-meter-wrap.on-fire .hype-meter-header {
+    color: #fde047;
+}
+
+@keyframes hypeGlow {
+    from { filter: brightness(1); }
+    to { filter: brightness(1.35); }
+}
+
+/* Interactive Spin-the-Karaoke-Wheel Modal */
+.wheel-modal-card {
+    max-width: 440px;
+    text-align: center;
+}
+
+.wheel-stage {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    margin: 4px auto 12px;
+}
+
+.wheel-pointer {
+    font-size: 1.7rem;
+    line-height: 1;
+    color: #fde047;
+    text-shadow: 0 3px 12px rgba(0, 0, 0, 0.65);
+    margin-bottom: -10px;
+    z-index: 2;
+}
+
+.wheel-canvas {
+    width: min(300px, 78vw);
+    height: min(300px, 78vw);
+    border-radius: 999px;
+    box-shadow: 0 0 36px rgba(236, 72, 153, 0.35), 0 14px 36px rgba(0, 0, 0, 0.55);
+}
+
+.wheel-result {
+    padding: 12px 14px;
+    border-radius: 14px;
+    background: rgba(34, 211, 238, 0.12);
+    border: 1px solid rgba(34, 211, 238, 0.45);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    align-items: center;
+}
+
+.wheel-result-label {
+    font-size: 1.1rem;
+    font-weight: 900;
+    color: #fff;
 }

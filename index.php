@@ -13,6 +13,7 @@ $isHost = !empty($_SESSION['karaoke_is_host']);
 $store = new QueueStore($config, $roomCode);
 $initialState = $store->getState('', $isHost);
 $partyTitle = $initialState['settings']['party_title'] ?? $config['app_name'];
+$activeTheme = $initialState['settings']['theme'] ?? 'neon';
 
 $initialPayload = json_encode([
     'room' => $roomCode,
@@ -25,10 +26,16 @@ $initialPayload = json_encode([
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#ec4899">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="manifest" href="manifest.json">
+    <link rel="icon" href="assets/icons/icon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="assets/icons/icon.svg">
     <title><?= htmlspecialchars($partyTitle, ENT_QUOTES, 'UTF-8') ?> — Karaoke Queue</title>
     <link rel="stylesheet" href="assets/css/style.css">
 </head>
-<body data-page="guest">
+<body data-page="guest" data-theme="<?= htmlspecialchars($activeTheme, ENT_QUOTES, 'UTF-8') ?>">
     <div class="bg-glow bg-glow-1" aria-hidden="true"></div>
     <div class="bg-glow bg-glow-2" aria-hidden="true"></div>
 
@@ -44,6 +51,9 @@ $initialPayload = json_encode([
 
             <nav class="nav-links">
                 <span id="queueStatusPill" class="status-pill status-open">Queue Open</span>
+                <button type="button" id="installAppBtn" class="btn btn-secondary btn-sm hidden" title="Install Karaoke Remote to your Home Screen">📲 Install App</button>
+                <button type="button" id="openWheelBtn" class="btn btn-ghost btn-sm" title="Spin the Karaoke Vibe or Dare Wheel!">🎰 Spin Wheel</button>
+                <button type="button" id="openRecapBtn" class="btn btn-ghost btn-sm" title="View & share tonight's party recap">🏆 Recap</button>
                 <button type="button" id="openRoomModalBtn" class="btn btn-outline btn-sm" title="Create or join a private karaoke room">
                     🏠 Room: <strong id="currentRoomLabel"><?= htmlspecialchars($roomCode, ENT_QUOTES, 'UTF-8') ?></strong>
                 </button>
@@ -54,6 +64,17 @@ $initialPayload = json_encode([
     </header>
 
     <main class="container main-content">
+        <!-- Live "You're Up Next / On Stage" Cellphone Turn Alert -->
+        <div id="turnAlertBanner" class="turn-alert hidden" role="alert">
+            <div class="turn-alert-body">
+                <span class="turn-alert-icon" id="turnAlertIcon">🎤</span>
+                <div>
+                    <strong id="turnAlertTitle">You're Up Next!</strong>
+                    <div id="turnAlertMsg" class="small">Get ready to grab the mic!</div>
+                </div>
+            </div>
+            <button type="button" id="dismissTurnAlertBtn" class="icon-btn" aria-label="Dismiss alert">✕</button>
+        </div>
         <!-- Now Singing Stage (Silent Preview on Guest/Phone + Live Reactions + Soundboard) -->
         <section class="stage-card stage-with-player" id="nowSingingSection" aria-live="polite">
             <div id="reactionLayer" class="reaction-layer" aria-hidden="true"></div>
@@ -198,10 +219,16 @@ $initialPayload = json_encode([
                                 <input type="search" id="ytQueryInput" placeholder="Search YouTube song or artist..." required>
                                 <button type="submit" id="ytSearchBtn" class="btn btn-primary btn-sm">Search</button>
                             </div>
-                            <label class="checkbox-inline">
-                                <input type="checkbox" id="ytAutoKaraoke" checked>
-                                <span>Auto-add <strong>"karaoke"</strong> to search</span>
-                            </label>
+                            <div class="yt-options-row">
+                                <label class="checkbox-inline">
+                                    <input type="checkbox" id="ytAutoKaraoke" checked>
+                                    <span>Auto-add <strong>"karaoke"</strong></span>
+                                </label>
+                                <label class="checkbox-inline" title="Let a friend tap 'Join Duet' from their phone!">
+                                    <input type="checkbox" id="ytOpenDuet">
+                                    <span>🤝 Open for <strong>Duet</strong></span>
+                                </label>
+                            </div>
                         </form>
 
                         <div id="ytSearchStatus" class="yt-search-status muted small">
@@ -318,6 +345,54 @@ $initialPayload = json_encode([
                     <button type="submit" class="btn btn-primary btn-sm">Join Room →</button>
                 </div>
             </form>
+        </div>
+    </div>
+
+    <!-- Spin the Karaoke Wheel Modal -->
+    <div id="wheelModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="wheelModalTitle">
+        <div class="modal-backdrop" data-close-modal></div>
+        <div class="modal-card wheel-modal-card">
+            <div class="modal-header">
+                <h3 id="wheelModalTitle">🎰 Spin the Karaoke Wheel</h3>
+                <button type="button" class="icon-btn" data-close-modal aria-label="Close">✕</button>
+            </div>
+
+            <div class="mode-tabs" style="margin-bottom: 14px;">
+                <button type="button" class="mode-tab-btn active" data-wheel-mode="vibe">🎶 Song Vibe</button>
+                <button type="button" class="mode-tab-btn" data-wheel-mode="dare">🎭 Party Dare</button>
+            </div>
+
+            <div class="wheel-stage">
+                <div class="wheel-pointer" aria-hidden="true">▼</div>
+                <canvas id="wheelCanvas" width="320" height="320" class="wheel-canvas"></canvas>
+            </div>
+
+            <div id="wheelResultBox" class="wheel-result hidden">
+                <div class="wheel-result-label" id="wheelResultLabel">Winner!</div>
+                <div class="wheel-result-actions">
+                    <button type="button" id="wheelActionBtn" class="btn btn-secondary btn-sm">🔎 Search This Vibe on YouTube</button>
+                </div>
+            </div>
+
+            <div class="modal-actions" style="justify-content: center; margin-top: 14px;">
+                <button type="button" id="spinWheelBtn" class="btn btn-primary">🎰 Spin the Wheel!</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- End-of-Night Party Recap Modal -->
+    <div id="recapModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="recapModalTitle">
+        <div class="modal-backdrop" data-close-modal></div>
+        <div class="modal-card recap-modal-card">
+            <div class="modal-header">
+                <h3 id="recapModalTitle">🏆 Tonight's Karaoke Recap</h3>
+                <button type="button" class="icon-btn" data-close-modal aria-label="Close">✕</button>
+            </div>
+            <div id="recapContent"></div>
+            <div class="modal-actions" style="margin-top: 16px;">
+                <button type="button" class="btn btn-ghost btn-sm" data-close-modal>Close</button>
+                <button type="button" id="copyRecapBtn" class="btn btn-primary btn-sm">📋 Copy Recap for Group Chat</button>
+            </div>
         </div>
     </div>
 

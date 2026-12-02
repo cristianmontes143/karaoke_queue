@@ -10,9 +10,6 @@ $config = require __DIR__ . '/config.php';
 require_once __DIR__ . '/includes/QueueStore.php';
 require_once __DIR__ . '/includes/YouTubeSearch.php';
 
-$store = new QueueStore($config);
-$ytSearch = new YouTubeSearch((string) ($config['youtube_api_key'] ?? ''));
-
 function jsonResponse(array $payload, int $statusCode = 200): void
 {
     http_response_code($statusCode);
@@ -33,8 +30,29 @@ function requireHost(): void
 }
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+$input = [];
+if ($method === 'POST') {
+    $rawBody = file_get_contents('php://input');
+    if (is_string($rawBody) && trim($rawBody) !== '') {
+        $decoded = json_decode($rawBody, true);
+        if (is_array($decoded)) {
+            $input = $decoded;
+        }
+    }
+    if (empty($input)) {
+        $input = $_POST;
+    }
+}
 
-$clientToken = trim((string) ($_GET['client_token'] ?? $_SERVER['HTTP_X_CLIENT_TOKEN'] ?? ''));
+$clientToken = trim((string) ($_GET['client_token'] ?? $_SERVER['HTTP_X_CLIENT_TOKEN'] ?? $input['client_token'] ?? ''));
+$roomCode = QueueStore::sanitizeRoomCode((string) ($_GET['room'] ?? $_SERVER['HTTP_X_ROOM_CODE'] ?? $input['room'] ?? 'MAIN'));
+
+$store = new QueueStore($config, $roomCode);
+$ytSearch = new YouTubeSearch(
+    (string) ($config['youtube_api_key'] ?? ''),
+    (string) ($config['yt_cache_file'] ?? ''),
+    (int) ($config['yt_cache_ttl'] ?? 86400)
+);
 
 if ($method === 'GET') {
     $action = $_GET['action'] ?? 'state';
@@ -42,7 +60,7 @@ if ($method === 'GET') {
         jsonResponse([
             'ok' => true,
             'is_host' => isHostAuthenticated(),
-            'state' => $store->getState($clientToken),
+            'state' => $store->getState($clientToken, isHostAuthenticated()),
         ]);
     }
     if ($action === 'yt_search') {
@@ -54,6 +72,7 @@ if ($method === 'GET') {
             jsonResponse([
                 'ok' => true,
                 'query' => $data['query'],
+                'cached' => !empty($data['cached']),
                 'results' => $data['results'],
             ]);
         } catch (InvalidArgumentException $e) {
@@ -69,22 +88,7 @@ if ($method !== 'POST') {
     jsonResponse(['ok' => false, 'error' => 'Method not allowed.'], 405);
 }
 
-$rawBody = file_get_contents('php://input');
-$input = [];
-if (is_string($rawBody) && trim($rawBody) !== '') {
-    $decoded = json_decode($rawBody, true);
-    if (is_array($decoded)) {
-        $input = $decoded;
-    }
-}
-if (empty($input)) {
-    $input = $_POST;
-}
-
 $action = (string) ($input['action'] ?? $_GET['action'] ?? '');
-if ($clientToken === '' && isset($input['client_token'])) {
-    $clientToken = trim((string) $input['client_token']);
-}
 
 try {
     switch ($action) {
@@ -113,10 +117,34 @@ try {
             $cmd = (string) ($input['cmd'] ?? '');
             $sender = (string) ($input['sender'] ?? '');
             $value = isset($input['value']) ? (int) $input['value'] : null;
-            $result = $store->sendTvCommand($cmd, $sender, $value);
+            $result = $store->sendTvCommand($cmd, $sender, $value, isHostAuthenticated(), $clientToken);
             jsonResponse([
                 'ok' => true,
                 'remote_cmd' => $result['remote_cmd'],
+                'state' => $result['state'],
+            ]);
+            break;
+
+        case 'playback_sync':
+            $songId = trim((string) ($input['song_id'] ?? ''));
+            $isPlaying = !empty($input['is_playing']);
+            $position = isset($input['position']) && is_numeric($input['position']) ? (float) $input['position'] : null;
+            $sender = (string) ($input['sender'] ?? '');
+            $result = $store->syncPlayback($songId, $isPlaying, $position, $sender, isHostAuthenticated(), $clientToken);
+            jsonResponse([
+                'ok' => true,
+                'playback' => $result['playback'],
+                'state' => $result['state'],
+            ]);
+            break;
+
+        case 'play_sfx':
+            $sfx = (string) ($input['sfx'] ?? '');
+            $sender = (string) ($input['sender'] ?? '');
+            $result = $store->playSfx($sfx, $sender, $clientToken, isHostAuthenticated());
+            jsonResponse([
+                'ok' => true,
+                'sfx_event' => $result['sfx_event'],
                 'state' => $result['state'],
             ]);
             break;
@@ -127,7 +155,8 @@ try {
                 throw new InvalidArgumentException('current_id is required.');
             }
             $skip = !empty($input['skip']);
-            $result = $store->advanceIfCurrent($currentId, $skip, $clientToken);
+            $isManual = !empty($input['manual']);
+            $result = $store->advanceIfCurrent($currentId, $skip, $clientToken, isHostAuthenticated(), $isManual);
             jsonResponse([
                 'ok' => true,
                 'advanced' => $result['advanced'],

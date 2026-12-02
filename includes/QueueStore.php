@@ -5,11 +5,29 @@ class QueueStore
 {
     private string $filePath;
     private array $config;
+    private string $roomCode;
 
-    public function __construct(array $config)
+    public static function sanitizeRoomCode(string $raw): string
+    {
+        $clean = strtoupper(preg_replace('/[^A-Za-z0-9\-]/', '', trim($raw)) ?? '');
+        $clean = trim($clean, '-');
+        if ($clean === '' || $clean === 'MAIN' || strlen($clean) < 2) {
+            return 'MAIN';
+        }
+        return substr($clean, 0, 20);
+    }
+
+    public function __construct(array $config, string $roomCode = '')
     {
         $this->config = $config;
-        $this->filePath = $config['data_file'];
+        $this->roomCode = self::sanitizeRoomCode($roomCode);
+
+        if ($this->roomCode === 'MAIN') {
+            $this->filePath = $config['data_file'];
+        } else {
+            $baseDir = rtrim((string) ($config['data_dir'] ?? dirname((string) $config['data_file'])), '/\\');
+            $this->filePath = $baseDir . '/rooms/room_' . $this->roomCode . '.json';
+        }
 
         $dir = dirname($this->filePath);
         if (!is_dir($dir)) {
@@ -21,21 +39,30 @@ class QueueStore
         }
     }
 
+    public function getRoomCode(): string
+    {
+        return $this->roomCode;
+    }
+
     private function getDefaultData(): array
     {
+        $defaultTitle = $this->roomCode === 'MAIN' ? 'Karaoke Queue' : 'Room ' . $this->roomCode . ' Karaoke';
         return [
             'settings' => [
-                'party_title' => 'Karaoke Queue',
+                'party_title' => $defaultTitle,
                 'is_paused' => false,
                 'fair_rotation' => true,
+                'lock_guest_controls' => false,
                 'max_per_singer' => (int) ($this->config['default_max_per_singer'] ?? 5),
                 'avg_song_minutes' => (int) ($this->config['avg_song_minutes'] ?? 4),
                 'announcement' => 'Scan QR or search YouTube to add songs & react live!',
             ],
             'items' => [],
             'reactions' => [],
+            'sfx' => [],
             'last_score' => null,
             'remote_cmd' => null,
+            'playback' => null,
             'updated_at' => (int) round(microtime(true) * 1000),
         ];
     }
@@ -91,11 +118,11 @@ class QueueStore
         }
     }
 
-    public function getState(string $clientToken = ''): array
+    public function getState(string $clientToken = '', bool $isHost = false): array
     {
         $fp = fopen($this->filePath, 'r');
         if ($fp === false) {
-            return $this->formatState($this->getDefaultData(), $clientToken);
+            return $this->formatState($this->getDefaultData(), $clientToken, $isHost);
         }
 
         try {
@@ -103,13 +130,34 @@ class QueueStore
             $raw = stream_get_contents($fp);
             $decoded = is_string($raw) && trim($raw) !== '' ? json_decode($raw, true) : null;
             if (!is_array($decoded) || !isset($decoded['items'], $decoded['settings'])) {
-                return $this->formatState($this->getDefaultData(), $clientToken);
+                return $this->formatState($this->getDefaultData(), $clientToken, $isHost);
             }
-            return $this->formatState($decoded, $clientToken);
+            return $this->formatState($decoded, $clientToken, $isHost);
         } finally {
             flock($fp, LOCK_UN);
             fclose($fp);
         }
+    }
+
+    private function canControlStageData(array $data, bool $isHost, string $clientToken): bool
+    {
+        if ($isHost) {
+            return true;
+        }
+        $locked = !empty($data['settings']['lock_guest_controls']);
+        if (!$locked) {
+            return true;
+        }
+        if ($clientToken === '') {
+            return false;
+        }
+        foreach ($data['items'] as $item) {
+            if (($item['status'] ?? '') === 'singing') {
+                $itemToken = (string) ($item['client_token'] ?? '');
+                return $itemToken !== '' && hash_equals($itemToken, $clientToken);
+            }
+        }
+        return false;
     }
 
     private function computeVideokeScore(array $song): array
@@ -132,12 +180,13 @@ class QueueStore
         return ['score' => $score, 'label' => $label];
     }
 
-    public function formatState(array $data, string $clientToken = ''): array
+    public function formatState(array $data, string $clientToken = '', bool $isHost = false): array
     {
         $settings = array_merge([
-            'party_title' => 'Karaoke Queue',
+            'party_title' => $this->roomCode === 'MAIN' ? 'Karaoke Queue' : 'Room ' . $this->roomCode . ' Karaoke',
             'is_paused' => false,
             'fair_rotation' => true,
+            'lock_guest_controls' => false,
             'max_per_singer' => (int) ($this->config['default_max_per_singer'] ?? 5),
             'avg_song_minutes' => (int) ($this->config['avg_song_minutes'] ?? 4),
             'announcement' => 'Scan QR or search YouTube to add songs & react live!',
@@ -247,15 +296,44 @@ class QueueStore
             $remoteCmd = null;
         }
 
+        $sfxCutoffMs = $nowMs - 12000;
+        $rawSfx = is_array($data['sfx'] ?? null) ? $data['sfx'] : [];
+        $recentSfx = array_values(array_filter(
+            $rawSfx,
+            static fn($s): bool => is_array($s) && ((int) ($s['created_at_ms'] ?? 0)) >= $sfxCutoffMs
+        ));
+
+        $playback = is_array($data['playback'] ?? null) ? $data['playback'] : null;
+        if ($nowSinging) {
+            if (!$playback || ($playback['song_id'] ?? '') !== ($nowSinging['id'] ?? '')) {
+                $startedMs = ((int) ($nowSinging['started_at'] ?? time())) * 1000;
+                $playback = [
+                    'song_id' => $nowSinging['id'],
+                    'is_playing' => true,
+                    'position' => 0.0,
+                    'updated_at_ms' => $startedMs,
+                    'rev' => 'pb_init_' . $nowSinging['id'],
+                    'by' => '',
+                ];
+            }
+        } else {
+            $playback = null;
+        }
+
         return [
+            'room' => $this->roomCode,
+            'can_control_stage' => $this->canControlStageData($data, $isHost, $clientToken),
             'settings' => $settings,
             'now_singing' => $nowSinging,
             'upcoming' => $upcoming,
             'history' => array_slice($history, 0, 50),
             'leaderboard' => array_slice($leaderboard, 0, 20),
             'reactions' => array_slice($recentReactions, -40),
+            'sfx' => array_slice($recentSfx, -12),
             'last_score' => $lastScore,
             'remote_cmd' => $remoteCmd,
+            'playback' => $playback,
+            'server_time_ms' => $nowMs,
             'stats' => [
                 'queued_count' => count($upcoming),
                 'completed_count' => count(array_filter($history, static fn($h) => ($h['status'] ?? '') === 'completed')),
@@ -418,6 +496,10 @@ class QueueStore
                 $data['items'][] = $createdItem;
             }
 
+            if ($shouldStartNow) {
+                $this->resetPlaybackForSong($data, $createdItem, $singer);
+            }
+
             return $data;
         });
 
@@ -427,7 +509,7 @@ class QueueStore
         return [
             'item' => $publicCreated,
             'started_immediately' => $startedImmediately,
-            'state' => $this->formatState($data, $token),
+            'state' => $this->formatState($data, $token, $isHost),
         ];
     }
 
@@ -466,7 +548,80 @@ class QueueStore
         return $this->formatState($data, $clientToken);
     }
 
-    public function sendTvCommand(string $cmd, string $sender = '', ?int $value = null): array
+    private function resetPlaybackForSong(array &$data, ?array $song, string $by = ''): void
+    {
+        if (!$song || empty($song['id'])) {
+            $data['playback'] = null;
+            return;
+        }
+        $data['playback'] = [
+            'song_id' => (string) $song['id'],
+            'is_playing' => true,
+            'position' => 0.0,
+            'updated_at_ms' => (int) round(microtime(true) * 1000),
+            'rev' => 'pb_' . bin2hex(random_bytes(5)),
+            'by' => mb_substr(trim($by), 0, 32),
+        ];
+    }
+
+    private function estimateCurrentPlaybackPos(array $data, string $songId, int $nowMs): float
+    {
+        $pb = is_array($data['playback'] ?? null) ? $data['playback'] : null;
+        if (!$pb || ($pb['song_id'] ?? '') !== $songId) {
+            return 0.0;
+        }
+        $pos = max(0.0, (float) ($pb['position'] ?? 0.0));
+        if (!empty($pb['is_playing'])) {
+            $elapsed = max(0.0, ($nowMs - (int) ($pb['updated_at_ms'] ?? $nowMs)) / 1000.0);
+            return round($pos + $elapsed, 2);
+        }
+        return round($pos, 2);
+    }
+
+    public function syncPlayback(string $songId, bool $isPlaying, ?float $position = null, string $sender = '', bool $isHost = false, string $clientToken = ''): array
+    {
+        $sender = mb_substr(trim($sender), 0, 32);
+        $playback = null;
+
+        $data = $this->withLock(function (array $data) use ($songId, $isPlaying, $position, $sender, $isHost, $clientToken, &$playback) {
+            if (!$this->canControlStageData($data, $isHost, $clientToken)) {
+                throw new RuntimeException('Playback controls are locked by the Host.');
+            }
+
+            $current = null;
+            foreach ($data['items'] as $item) {
+                if (($item['status'] ?? '') === 'singing') {
+                    $current = $item;
+                    break;
+                }
+            }
+            if (!$current || ($songId !== '' && ($current['id'] ?? '') !== $songId)) {
+                return $data;
+            }
+
+            $nowMs = (int) round(microtime(true) * 1000);
+            $activeId = (string) $current['id'];
+            $pos = $position !== null ? max(0.0, round($position, 2)) : $this->estimateCurrentPlaybackPos($data, $activeId, $nowMs);
+
+            $playback = [
+                'song_id' => $activeId,
+                'is_playing' => $isPlaying,
+                'position' => $pos,
+                'updated_at_ms' => $nowMs,
+                'rev' => 'pb_' . bin2hex(random_bytes(5)),
+                'by' => $sender,
+            ];
+            $data['playback'] = $playback;
+            return $data;
+        });
+
+        return [
+            'playback' => $playback,
+            'state' => $this->formatState($data, $clientToken, $isHost),
+        ];
+    }
+
+    public function sendTvCommand(string $cmd, string $sender = '', ?int $value = null, bool $isHost = false, string $clientToken = ''): array
     {
         $allowed = ['toggle_pause', 'play', 'pause', 'restart', 'vol_up', 'vol_down', 'mute', 'unmute'];
         $cmd = strtolower(trim($cmd));
@@ -477,21 +632,118 @@ class QueueStore
         $sender = mb_substr(trim($sender), 0, 32);
         $remoteCmd = null;
 
-        $data = $this->withLock(function (array $data) use ($cmd, $sender, $value, &$remoteCmd) {
+        $data = $this->withLock(function (array $data) use ($cmd, $sender, $value, $isHost, $clientToken, &$remoteCmd) {
+            if (!$this->canControlStageData($data, $isHost, $clientToken)) {
+                throw new RuntimeException('TV remote is locked by the Host (only the Host or current singer can control playback).');
+            }
+            $nowMs = (int) round(microtime(true) * 1000);
             $remoteCmd = [
                 'id' => 'cmd_' . bin2hex(random_bytes(5)),
                 'cmd' => $cmd,
                 'sender' => $sender,
                 'value' => $value,
-                'created_at_ms' => (int) round(microtime(true) * 1000),
+                'created_at_ms' => $nowMs,
             ];
             $data['remote_cmd'] = $remoteCmd;
+
+            // Keep shared playback state in sync for BOTH TV and Guest preview
+            $current = null;
+            foreach ($data['items'] as $item) {
+                if (($item['status'] ?? '') === 'singing') {
+                    $current = $item;
+                    break;
+                }
+            }
+            if ($current && in_array($cmd, ['toggle_pause', 'play', 'pause', 'restart'], true)) {
+                $curId = (string) $current['id'];
+                $prevPlaying = is_array($data['playback'] ?? null) && (($data['playback']['song_id'] ?? '') === $curId)
+                    ? (bool) ($data['playback']['is_playing'] ?? true)
+                    : true;
+                $curPos = $this->estimateCurrentPlaybackPos($data, $curId, $nowMs);
+
+                if ($cmd === 'restart') {
+                    $nextPlaying = true;
+                    $curPos = 0.0;
+                } elseif ($cmd === 'pause') {
+                    $nextPlaying = false;
+                } elseif ($cmd === 'play') {
+                    $nextPlaying = true;
+                } else {
+                    $nextPlaying = !$prevPlaying;
+                }
+
+                $data['playback'] = [
+                    'song_id' => $curId,
+                    'is_playing' => $nextPlaying,
+                    'position' => $curPos,
+                    'updated_at_ms' => $nowMs,
+                    'rev' => 'pb_' . bin2hex(random_bytes(5)),
+                    'by' => $sender,
+                ];
+            }
+
             return $data;
         });
 
         return [
             'remote_cmd' => $remoteCmd,
-            'state' => $this->formatState($data),
+            'state' => $this->formatState($data, $clientToken, $isHost),
+        ];
+    }
+
+    public function playSfx(string $sfx, string $sender = '', string $clientToken = '', bool $isHost = false): array
+    {
+        $allowed = [
+            'applause' => ['emoji' => '👏', 'label' => 'Applause'],
+            'airhorn' => ['emoji' => '📯', 'label' => 'Airhorn'],
+            'drumroll' => ['emoji' => '🥁', 'label' => 'Drumroll'],
+            'cheer' => ['emoji' => '🎉', 'label' => 'Party Cheer'],
+            'rimshot' => ['emoji' => '😂', 'label' => 'Ba-Dum-Tss!'],
+        ];
+
+        $sfx = strtolower(trim($sfx));
+        if (!isset($allowed[$sfx])) {
+            throw new InvalidArgumentException('Unknown sound effect.');
+        }
+
+        $sender = mb_substr(trim($sender), 0, 32);
+        $event = null;
+
+        $data = $this->withLock(function (array $data) use ($sfx, $allowed, $sender, &$event) {
+            $nowMs = (int) round(microtime(true) * 1000);
+            $existing = is_array($data['sfx'] ?? null) ? $data['sfx'] : [];
+
+            // 1.8s global room cooldown to prevent soundboard spam
+            if (!empty($existing)) {
+                $last = end($existing);
+                if (is_array($last) && ($nowMs - (int) ($last['created_at_ms'] ?? 0)) < 1800) {
+                    throw new RuntimeException('Soundboard cooling down — wait 2 seconds!');
+                }
+            }
+
+            $cutoffMs = $nowMs - 12000;
+            $existing = array_values(array_filter(
+                $existing,
+                static fn($s): bool => is_array($s) && ((int) ($s['created_at_ms'] ?? 0)) >= $cutoffMs
+            ));
+
+            $event = [
+                'id' => 'sfx_' . bin2hex(random_bytes(5)),
+                'sfx' => $sfx,
+                'emoji' => $allowed[$sfx]['emoji'],
+                'label' => $allowed[$sfx]['label'],
+                'sender' => $sender,
+                'created_at_ms' => $nowMs,
+            ];
+
+            $existing[] = $event;
+            $data['sfx'] = array_slice($existing, -12);
+            return $data;
+        });
+
+        return [
+            'sfx_event' => $event,
+            'state' => $this->formatState($data, $clientToken, $isHost),
         ];
     }
 
@@ -499,13 +751,16 @@ class QueueStore
      * Advance to the next queued song ONLY if $currentId is still the song on stage.
      * Prevents double-advancing when multiple tabs/devices fire video-ended simultaneously.
      */
-    public function advanceIfCurrent(string $currentId, bool $skipped = false, string $clientToken = ''): array
+    public function advanceIfCurrent(string $currentId, bool $skipped = false, string $clientToken = '', bool $isHost = false, bool $isManual = false): array
     {
         $advanced = false;
         $nextSong = null;
         $scoreEvent = null;
 
-        $data = $this->withLock(function (array $data) use ($currentId, $skipped, &$advanced, &$nextSong, &$scoreEvent) {
+        $data = $this->withLock(function (array $data) use ($currentId, $skipped, $clientToken, $isHost, $isManual, &$advanced, &$nextSong, &$scoreEvent) {
+            if ($isManual && !$this->canControlStageData($data, $isHost, $clientToken)) {
+                throw new RuntimeException('Skip/Next is locked by the Host (only the Host or current singer can advance songs).');
+            }
             $now = time();
             $matchesCurrent = false;
 
@@ -551,6 +806,7 @@ class QueueStore
             }
             unset($item);
 
+            $this->resetPlaybackForSong($data, $nextSong);
             return $data;
         });
 
@@ -558,7 +814,7 @@ class QueueStore
             'advanced' => $advanced,
             'next_song' => $nextSong,
             'score_event' => $scoreEvent,
-            'state' => $this->formatState($data, $clientToken),
+            'state' => $this->formatState($data, $clientToken, $isHost),
         ];
     }
 
@@ -681,15 +937,18 @@ class QueueStore
             unset($item);
 
             // Start the first queued song
+            $startedSong = null;
             foreach ($data['items'] as &$item) {
                 if (($item['status'] ?? '') === 'queued') {
                     $item['status'] = 'singing';
                     $item['started_at'] = $now;
+                    $startedSong = $item;
                     break;
                 }
             }
             unset($item);
 
+            $this->resetPlaybackForSong($data, $startedSong);
             return $data;
         });
 
@@ -745,6 +1004,7 @@ class QueueStore
                 throw new InvalidArgumentException('Song not found.');
             }
 
+            $startedSong = null;
             foreach ($data['items'] as &$item) {
                 if (($item['status'] ?? '') === 'singing' && ($item['id'] ?? '') !== $id) {
                     $item['status'] = 'completed';
@@ -754,10 +1014,12 @@ class QueueStore
                     $item['status'] = 'singing';
                     $item['started_at'] = $now;
                     $item['finished_at'] = null;
+                    $startedSong = $item;
                 }
             }
             unset($item);
 
+            $this->resetPlaybackForSong($data, $startedSong);
             return $data;
         });
 
@@ -954,6 +1216,9 @@ class QueueStore
             }
             if (array_key_exists('fair_rotation', $input)) {
                 $data['settings']['fair_rotation'] = (bool) $input['fair_rotation'];
+            }
+            if (array_key_exists('lock_guest_controls', $input)) {
+                $data['settings']['lock_guest_controls'] = (bool) $input['lock_guest_controls'];
             }
             if (isset($input['max_per_singer'])) {
                 $max = (int) $input['max_per_singer'];

@@ -6,12 +6,16 @@ session_start();
 $config = require __DIR__ . '/config.php';
 require_once __DIR__ . '/includes/QueueStore.php';
 
-$store = new QueueStore($config);
-$initialState = $store->getState();
+$roomCode = QueueStore::sanitizeRoomCode((string) ($_GET['room'] ?? 'MAIN'));
+$roomQuery = $roomCode !== 'MAIN' ? ('?room=' . rawurlencode($roomCode)) : '';
 $isHost = !empty($_SESSION['karaoke_is_host']);
+
+$store = new QueueStore($config, $roomCode);
+$initialState = $store->getState('', $isHost);
 $partyTitle = $initialState['settings']['party_title'] ?? $config['app_name'];
 
 $initialPayload = json_encode([
+    'room' => $roomCode,
     'is_host' => $isHost,
     'state' => $initialState,
 ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP);
@@ -30,7 +34,7 @@ $initialPayload = json_encode([
 
     <header class="topbar">
         <div class="container topbar-inner">
-            <a href="index.php" class="brand">
+            <a href="index.php<?= htmlspecialchars($roomQuery, ENT_QUOTES, 'UTF-8') ?>" class="brand">
                 <span class="brand-icon" aria-hidden="true">🎤</span>
                 <div>
                     <div class="brand-title" id="partyTitle"><?= htmlspecialchars($partyTitle, ENT_QUOTES, 'UTF-8') ?></div>
@@ -40,14 +44,17 @@ $initialPayload = json_encode([
 
             <nav class="nav-links">
                 <span id="queueStatusPill" class="status-pill status-open">Queue Open</span>
-                <a href="tv.php" class="btn btn-ghost btn-sm" target="_blank" rel="noopener">📺 TV View</a>
-                <a href="host.php" class="btn btn-outline btn-sm">🎛️ Host Panel</a>
+                <button type="button" id="openRoomModalBtn" class="btn btn-outline btn-sm" title="Create or join a private karaoke room">
+                    🏠 Room: <strong id="currentRoomLabel"><?= htmlspecialchars($roomCode, ENT_QUOTES, 'UTF-8') ?></strong>
+                </button>
+                <a href="tv.php<?= htmlspecialchars($roomQuery, ENT_QUOTES, 'UTF-8') ?>" class="btn btn-ghost btn-sm" target="_blank" rel="noopener">📺 TV View</a>
+                <a href="host.php<?= htmlspecialchars($roomQuery, ENT_QUOTES, 'UTF-8') ?>" class="btn btn-outline btn-sm">🎛️ Host Panel</a>
             </nav>
         </div>
     </header>
 
     <main class="container main-content">
-        <!-- Now Singing Stage (Silent Preview on Guest/Phone + Live Reactions) -->
+        <!-- Now Singing Stage (Silent Preview on Guest/Phone + Live Reactions + Soundboard) -->
         <section class="stage-card stage-with-player" id="nowSingingSection" aria-live="polite">
             <div id="reactionLayer" class="reaction-layer" aria-hidden="true"></div>
             <div class="stage-layout">
@@ -88,7 +95,7 @@ $initialPayload = json_encode([
                 <div class="stage-info-col">
                     <div id="stageMetaMount"></div>
 
-                    <!-- Persistent Reaction Bar & Shoutout Form (never interrupted by polling) -->
+                    <!-- Persistent Reaction Bar, Soundboard & TV Remote (never interrupted by polling) -->
                     <div id="stageReactionBox" class="reaction-box hidden">
                         <div class="reaction-box-header">
                             <span class="reaction-label">🎉 React live to the singer (shows on TV!)</span>
@@ -101,11 +108,24 @@ $initialPayload = json_encode([
                             <button type="button" class="rx-btn" data-react="laugh" aria-label="Laugh reaction">🤣 <span data-rx-count="laugh">0</span></button>
                             <button type="button" class="rx-btn" data-react="rose" aria-label="Rose reaction">🌹 <span data-rx-count="rose">0</span></button>
                         </div>
+
                         <form id="shoutoutForm" class="shoutout-form" autocomplete="off">
                             <input type="text" id="shoutoutInput" maxlength="60" placeholder="Send a live shoutout to the TV screen (e.g. Galing!! 🎉)...">
                             <button type="submit" class="btn btn-secondary btn-sm">Send ⭐</button>
                         </form>
-                        <div class="tv-remote-bar" aria-label="TV Remote Control">
+
+                        <!-- Party Soundboard (plays live through TV speakers!) -->
+                        <div class="soundboard-bar" aria-label="Party Soundboard">
+                            <span class="remote-label">🔊 TV Sound FX:</span>
+                            <button type="button" class="sfx-btn" data-sfx="applause">👏 Applause</button>
+                            <button type="button" class="sfx-btn" data-sfx="airhorn">📯 Airhorn</button>
+                            <button type="button" class="sfx-btn" data-sfx="drumroll">🥁 Drumroll</button>
+                            <button type="button" class="sfx-btn" data-sfx="cheer">🎉 Cheer</button>
+                            <button type="button" class="sfx-btn" data-sfx="rimshot">😂 Rimshot</button>
+                        </div>
+
+                        <!-- TV Remote Control -->
+                        <div id="tvRemoteBar" class="tv-remote-bar" aria-label="TV Remote Control">
                             <span class="remote-label">📺 TV Remote:</span>
                             <button type="button" class="btn btn-outline btn-xs" data-tv-cmd="toggle_pause" title="Play or Pause TV">⏯ Play/Pause</button>
                             <button type="button" class="btn btn-outline btn-xs" data-tv-cmd="restart" title="Restart Song on TV">↺ Restart</button>
@@ -113,6 +133,9 @@ $initialPayload = json_encode([
                             <button type="button" class="btn btn-outline btn-xs" data-tv-cmd="vol_up" title="Volume Up on TV">🔊 Vol+</button>
                             <button type="button" class="btn btn-outline btn-xs" data-tv-cmd="mute" title="Mute TV">🔇</button>
                             <button type="button" class="btn btn-outline btn-xs" data-tv-cmd="unmute" title="Unmute TV">🔊</button>
+                        </div>
+                        <div id="tvRemoteLockedNote" class="remote-locked-note hidden">
+                            🔒 TV Remote &amp; Skip are locked by the Host (only the Host or current singer can control playback).
                         </div>
                     </div>
                 </div>
@@ -135,9 +158,9 @@ $initialPayload = json_encode([
             </div>
         </section>
 
-        <!-- Main Grid: YouTube Search & Request + Live Queue -->
+        <!-- Main Grid: YouTube Search / Favorites / Manual + Live Queue -->
         <div class="content-grid">
-            <!-- Left Column: Search YouTube & Queue While Singing -->
+            <!-- Left Column: Search YouTube, Favorites & Queue While Singing -->
             <div class="left-col">
                 <section class="panel">
                     <div class="panel-header">
@@ -149,13 +172,16 @@ $initialPayload = json_encode([
                         ⏸️ The host has temporarily paused new song requests.
                     </div>
 
-                    <!-- Mode Switcher: YouTube Search vs Manual Entry -->
-                    <div class="mode-tabs" role="tablist">
+                    <!-- Mode Switcher: YouTube Search vs My Favorites vs Manual Entry -->
+                    <div class="mode-tabs mode-tabs-3" role="tablist">
                         <button type="button" class="mode-tab-btn active" data-request-mode="youtube" role="tab" aria-selected="true">
-                            ▶ Search YouTube
+                            ▶ YouTube
+                        </button>
+                        <button type="button" class="mode-tab-btn" data-request-mode="favorites" role="tab" aria-selected="false">
+                            ⭐ Favorites <span class="tab-count" id="favTabCount">0</span>
                         </button>
                         <button type="button" class="mode-tab-btn" data-request-mode="manual" role="tab" aria-selected="false">
-                            ✍️ Manual / Paste URL
+                            ✍️ Manual
                         </button>
                     </div>
 
@@ -169,7 +195,7 @@ $initialPayload = json_encode([
                     <div id="youtubeSearchMode">
                         <form id="ytSearchForm" class="yt-search-form" autocomplete="off">
                             <div class="yt-search-row">
-                                <input type="search" id="ytQueryInput" placeholder="Search YouTube song or artist (e.g. Bohemian Rhapsody)..." required>
+                                <input type="search" id="ytQueryInput" placeholder="Search YouTube song or artist..." required>
                                 <button type="submit" id="ytSearchBtn" class="btn btn-primary btn-sm">Search</button>
                             </div>
                             <label class="checkbox-inline">
@@ -183,6 +209,14 @@ $initialPayload = json_encode([
                         </div>
 
                         <div id="ytResultsList" class="yt-results-list"></div>
+                    </div>
+
+                    <!-- Personal Favorites Mode (Saved on this phone/browser) -->
+                    <div id="favoritesMode" class="hidden">
+                        <div class="muted small" style="margin-bottom: 10px;">
+                            Your starred karaoke hits saved on this device — queue in 1 tap (uses zero YouTube quota!).
+                        </div>
+                        <div id="favoritesList" class="yt-results-list"></div>
                     </div>
 
                     <!-- Manual Entry Mode -->
@@ -225,7 +259,7 @@ $initialPayload = json_encode([
                 </section>
             </div>
 
-            <!-- Right Column: Live Queue & History -->
+            <!-- Right Column: Live Queue, History & Top Singers -->
             <div class="right-col">
                 <section class="panel">
                     <div class="panel-header queue-header">
@@ -252,6 +286,40 @@ $initialPayload = json_encode([
             </div>
         </div>
     </main>
+
+    <!-- Private Room Switcher Modal -->
+    <div id="roomModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="roomModalTitle">
+        <div class="modal-backdrop" data-close-modal></div>
+        <div class="modal-card">
+            <div class="modal-header">
+                <h3 id="roomModalTitle">🏠 Private Karaoke Rooms</h3>
+                <button type="button" class="icon-btn" data-close-modal aria-label="Close">✕</button>
+            </div>
+            <p class="muted small" style="margin-top:0;">
+                Create a private room code so only your party can queue songs, react, and control your TV.
+            </p>
+            <div class="room-current-box">
+                <div>
+                    <span class="muted small">CURRENT ROOM</span>
+                    <div><strong id="modalRoomCode"><?= htmlspecialchars($roomCode, ENT_QUOTES, 'UTF-8') ?></strong></div>
+                </div>
+                <button type="button" id="copyRoomLinkBtn" class="btn btn-outline btn-xs">📋 Copy Invite Link</button>
+            </div>
+            <form id="joinRoomForm" class="form-stack" style="margin-top: 14px;">
+                <div class="form-group">
+                    <label for="roomCodeInput">Enter Room Code (letters &amp; numbers)</label>
+                    <input type="text" id="roomCodeInput" maxlength="20" placeholder="e.g., PARTY1 or FAMILY" autocomplete="off">
+                </div>
+                <div class="modal-actions" style="justify-content: space-between; flex-wrap: wrap;">
+                    <div style="display:flex; gap:8px;">
+                        <button type="button" id="createRandomRoomBtn" class="btn btn-secondary btn-sm">🎲 New Private Room</button>
+                        <button type="button" id="goMainRoomBtn" class="btn btn-ghost btn-sm">Main Room</button>
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-sm">Join Room →</button>
+                </div>
+            </form>
+        </div>
+    </div>
 
     <!-- YouTube Preview Modal -->
     <div id="videoModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="videoModalTitle">

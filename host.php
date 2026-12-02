@@ -6,12 +6,16 @@ session_start();
 $config = require __DIR__ . '/config.php';
 require_once __DIR__ . '/includes/QueueStore.php';
 
-$store = new QueueStore($config);
-$initialState = $store->getState();
+$roomCode = QueueStore::sanitizeRoomCode((string) ($_GET['room'] ?? 'MAIN'));
+$roomQuery = $roomCode !== 'MAIN' ? ('?room=' . rawurlencode($roomCode)) : '';
 $isHost = !empty($_SESSION['karaoke_is_host']);
+
+$store = new QueueStore($config, $roomCode);
+$initialState = $store->getState('', $isHost);
 $partyTitle = $initialState['settings']['party_title'] ?? $config['app_name'];
 
 $initialPayload = json_encode([
+    'room' => $roomCode,
     'is_host' => $isHost,
     'state' => $initialState,
 ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP);
@@ -30,17 +34,17 @@ $initialPayload = json_encode([
 
     <header class="topbar">
         <div class="container topbar-inner">
-            <a href="index.php" class="brand">
+            <a href="index.php<?= htmlspecialchars($roomQuery, ENT_QUOTES, 'UTF-8') ?>" class="brand">
                 <span class="brand-icon" aria-hidden="true">🎛️</span>
                 <div>
-                    <div class="brand-title">Host / KJ Control Deck</div>
+                    <div class="brand-title">Host / KJ Control Deck <span class="badge badge-cyan" style="vertical-align:middle;">Room: <?= htmlspecialchars($roomCode, ENT_QUOTES, 'UTF-8') ?></span></div>
                     <div class="brand-sub" id="partyTitle"><?= htmlspecialchars($partyTitle, ENT_QUOTES, 'UTF-8') ?></div>
                 </div>
             </a>
 
             <nav class="nav-links">
-                <a href="index.php" class="btn btn-ghost btn-sm">🎤 Guest Page</a>
-                <a href="tv.php" class="btn btn-ghost btn-sm" target="_blank" rel="noopener">📺 TV View</a>
+                <a href="index.php<?= htmlspecialchars($roomQuery, ENT_QUOTES, 'UTF-8') ?>" class="btn btn-ghost btn-sm">🎤 Guest Page</a>
+                <a href="tv.php<?= htmlspecialchars($roomQuery, ENT_QUOTES, 'UTF-8') ?>" class="btn btn-ghost btn-sm" target="_blank" rel="noopener">📺 TV View</a>
                 <button type="button" id="hostLogoutBtn" class="btn btn-outline btn-sm <?= $isHost ? '' : 'hidden' ?>">Sign Out</button>
             </nav>
         </div>
@@ -82,7 +86,8 @@ $initialPayload = json_encode([
                                     History <span class="tab-count" id="historyTabCount">0</span>
                                 </button>
                             </div>
-                            <div class="host-inline-actions">
+                            <div class="host-inline-actions" style="display:flex; gap:8px; flex-wrap:wrap;">
+                                <button type="button" id="toggleLockBtn" class="btn btn-sm btn-outline">🔓 Guest Remote Open</button>
                                 <button type="button" id="togglePauseBtn" class="btn btn-sm btn-outline">⏸️ Pause Queue</button>
                             </div>
                         </div>
@@ -154,6 +159,10 @@ $initialPayload = json_encode([
                             <label class="checkbox-inline">
                                 <input type="checkbox" id="settingFairRotation" name="fair_rotation" checked>
                                 <span><strong>Fair-Play Round-Robin</strong> (rotate singers so newcomers don't wait behind back-to-back songs)</span>
+                            </label>
+                            <label class="checkbox-inline">
+                                <input type="checkbox" id="settingLockGuestControls" name="lock_guest_controls">
+                                <span><strong>🔒 Lock TV Remote &amp; Skip</strong> (only Host or the current singer can pause/skip/restart the TV)</span>
                             </label>
                             <button type="submit" class="btn btn-secondary btn-block">Save Settings</button>
                         </form>

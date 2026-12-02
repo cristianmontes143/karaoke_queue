@@ -2,6 +2,8 @@
 .gitignore
 .dist
 data/queue.json
+data/yt_cache.json
+data/rooms
 *.log
 .DS_Store
 Thumbs.db

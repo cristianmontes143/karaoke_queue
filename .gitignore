@@ -1,4 +1,6 @@
 data/queue.json
+data/yt_cache.json
+data/rooms/
 .dist/
 .env
 *.log

@@ -4,14 +4,19 @@ declare(strict_types=1);
 class YouTubeSearch
 {
     private string $apiKey;
+    private string $cacheFile;
+    private int $cacheTtl;
 
-    public function __construct(string $apiKey = '')
+    public function __construct(string $apiKey = '', string $cacheFile = '', int $cacheTtl = 86400)
     {
         $this->apiKey = trim($apiKey);
+        $this->cacheFile = trim($cacheFile);
+        $this->cacheTtl = max(60, $cacheTtl);
     }
 
     /**
      * Search YouTube for karaoke tracks and filter out videos that block embedding.
+     * Uses a 24-hour file cache to save YouTube Data API quota on repeated searches.
      *
      * @param string[] $excludeIds Video IDs to skip (e.g. already failed to play)
      */
@@ -29,6 +34,25 @@ class YouTubeSearch
 
         $limit = max(1, min(15, $limit));
         $excludeMap = array_fill_keys(array_map('strval', $excludeIds), true);
+        $cacheKey = mb_strtolower(preg_replace('/\s+/', ' ', $searchQuery) ?? $searchQuery);
+
+        // Try 24-hour search cache first (saves YouTube API quota & loads instantly)
+        $cachedResults = $this->readCache($cacheKey);
+        if ($cachedResults !== null) {
+            $filtered = empty($excludeMap)
+                ? $cachedResults
+                : array_values(array_filter(
+                    $cachedResults,
+                    static fn(array $v): bool => !isset($excludeMap[$v['video_id'] ?? ''])
+                ));
+            if (!empty($filtered)) {
+                return [
+                    'query' => $searchQuery,
+                    'results' => array_slice($filtered, 0, $limit),
+                    'cached' => true,
+                ];
+            }
+        }
 
         // Fetch extra candidates so after removing non-embeddable videos we still have plenty
         $fetchCount = min(24, max($limit * 3, 16));
@@ -39,21 +63,109 @@ class YouTubeSearch
             $candidates = $this->searchViaWeb($searchQuery, $fetchCount);
         }
 
-        // Drop excluded IDs
+        // Verify embeddability in parallel so videos with "Embedding disabled" don't appear
+        $allPlayable = $this->filterEmbeddable($candidates, max($limit, 10));
+
+        // Save verified playable results into cache
+        if (!empty($allPlayable)) {
+            $this->writeCache($cacheKey, $allPlayable);
+        }
+
+        // Drop excluded IDs for this specific request
         if (!empty($excludeMap)) {
-            $candidates = array_values(array_filter(
-                $candidates,
+            $allPlayable = array_values(array_filter(
+                $allPlayable,
                 static fn(array $v): bool => !isset($excludeMap[$v['video_id'] ?? ''])
             ));
         }
 
-        // Verify embeddability in parallel so videos with "Embedding disabled" don't appear
-        $verified = $this->filterEmbeddable($candidates, $limit);
-
         return [
             'query' => $searchQuery,
-            'results' => $verified,
+            'results' => array_slice($allPlayable, 0, $limit),
+            'cached' => false,
         ];
+    }
+
+    private function readCache(string $key): ?array
+    {
+        if ($this->cacheFile === '' || !file_exists($this->cacheFile)) {
+            return null;
+        }
+        $fp = @fopen($this->cacheFile, 'r');
+        if ($fp === false) {
+            return null;
+        }
+        try {
+            flock($fp, LOCK_SH);
+            $raw = stream_get_contents($fp);
+            $decoded = is_string($raw) && trim($raw) !== '' ? json_decode($raw, true) : null;
+            if (!is_array($decoded) || !isset($decoded[$key]) || !is_array($decoded[$key])) {
+                return null;
+            }
+            $entry = $decoded[$key];
+            if ((time() - (int) ($entry['saved_at'] ?? 0)) > $this->cacheTtl) {
+                return null;
+            }
+            return is_array($entry['results'] ?? null) ? $entry['results'] : null;
+        } finally {
+            flock($fp, LOCK_UN);
+            fclose($fp);
+        }
+    }
+
+    private function writeCache(string $key, array $results): void
+    {
+        if ($this->cacheFile === '') {
+            return;
+        }
+        $dir = dirname($this->cacheFile);
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0775, true);
+        }
+        $fp = @fopen($this->cacheFile, 'c+');
+        if ($fp === false) {
+            return;
+        }
+        try {
+            if (!flock($fp, LOCK_EX)) {
+                return;
+            }
+            $raw = stream_get_contents($fp);
+            $cache = is_string($raw) && trim($raw) !== '' ? json_decode($raw, true) : [];
+            if (!is_array($cache)) {
+                $cache = [];
+            }
+
+            $now = time();
+            // Prune expired entries
+            foreach ($cache as $k => $v) {
+                if (!is_array($v) || ($now - (int) ($v['saved_at'] ?? 0)) > $this->cacheTtl) {
+                    unset($cache[$k]);
+                }
+            }
+
+            $cache[$key] = [
+                'saved_at' => $now,
+                'results' => $results,
+            ];
+
+            // Keep cache capped at 150 most recent queries
+            if (count($cache) > 150) {
+                uasort($cache, static fn($a, $b) => ((int) ($b['saved_at'] ?? 0)) <=> ((int) ($a['saved_at'] ?? 0)));
+                $cache = array_slice($cache, 0, 150, true);
+            }
+
+            $encoded = json_encode($cache, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            if ($encoded !== false) {
+                rewind($fp);
+                ftruncate($fp, 0);
+                fwrite($fp, $encoded);
+                fflush($fp);
+            }
+        } finally {
+            flock($fp, LOCK_UN);
+            fclose($fp);
+        }
     }
 
     /**

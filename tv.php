@@ -45,7 +45,10 @@ function detectLanHost(string $fallbackHost): string
     return $fallbackHost;
 }
 
-$store = new QueueStore($config);
+$roomCode = QueueStore::sanitizeRoomCode((string) ($_GET['room'] ?? 'MAIN'));
+$roomQuery = $roomCode !== 'MAIN' ? ('?room=' . rawurlencode($roomCode)) : '';
+
+$store = new QueueStore($config, $roomCode);
 $initialState = $store->getState();
 $partyTitle = $initialState['settings']['party_title'] ?? $config['app_name'];
 
@@ -55,13 +58,15 @@ $scheme = $isHttps ? 'https' : 'http';
 $rawHost = trim(explode(',', (string) ($_SERVER['HTTP_X_FORWARDED_HOST'] ?? $_SERVER['HTTP_HOST'] ?? 'localhost'))[0]);
 $lanHost = detectLanHost($rawHost);
 $dir = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
-$joinUrl = $scheme . '://' . $lanHost . ($dir !== '' ? $dir : '') . '/';
-$qrImgUrl = 'https://api.qrserver.com/v1/create-qr-code/?size=160x160&margin=6&data=' . rawurlencode($joinUrl);
+$joinUrl = $scheme . '://' . $lanHost . ($dir !== '' ? $dir : '') . '/' . $roomQuery;
+$qrImgUrl = 'https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=6&data=' . rawurlencode($joinUrl);
 
 $initialPayload = json_encode([
+    'room' => $roomCode,
     'is_host' => false,
     'state' => $initialState,
     'join_url' => $joinUrl,
+    'qr_url' => $qrImgUrl,
 ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP);
 ?>
 <!DOCTYPE html>
@@ -102,7 +107,7 @@ $initialPayload = json_encode([
             <div class="tv-brand">
                 <span class="tv-mic">🎤</span>
                 <div>
-                    <h1 id="tvPartyTitle"><?= htmlspecialchars($partyTitle, ENT_QUOTES, 'UTF-8') ?></h1>
+                    <h1 id="tvPartyTitle"><?= htmlspecialchars($partyTitle, ENT_QUOTES, 'UTF-8') ?><?= $roomCode !== 'MAIN' ? ' <span class="badge badge-cyan" style="font-size:0.9rem; vertical-align:middle;">ROOM ' . htmlspecialchars($roomCode, ENT_QUOTES, 'UTF-8') . '</span>' : '' ?></h1>
                     <p id="tvAnnouncement"><?= htmlspecialchars($initialState['settings']['announcement'] ?? '', ENT_QUOTES, 'UTF-8') ?></p>
                 </div>
             </div>

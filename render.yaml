@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: karaoke-queue
+    runtime: docker
+    plan: free
+    healthCheckPath: /api.php?action=state
+    envVars:
+      - key: HOST_PIN
+        value: "1234"
+      - key: YOUTUBE_API_KEY
+        sync: false

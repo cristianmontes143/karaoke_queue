@@ -1,0 +1,237 @@
+<?php
+declare(strict_types=1);
+
+session_start();
+
+$config = require __DIR__ . '/config.php';
+require_once __DIR__ . '/includes/QueueStore.php';
+
+$store = new QueueStore($config);
+$initialState = $store->getState();
+$isHost = !empty($_SESSION['karaoke_is_host']);
+$partyTitle = $initialState['settings']['party_title'] ?? $config['app_name'];
+
+$initialPayload = json_encode([
+    'is_host' => $isHost,
+    'state' => $initialState,
+], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP);
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Host Panel — <?= htmlspecialchars($partyTitle, ENT_QUOTES, 'UTF-8') ?></title>
+    <link rel="stylesheet" href="assets/css/style.css">
+</head>
+<body data-page="host">
+    <div class="bg-glow bg-glow-1" aria-hidden="true"></div>
+    <div class="bg-glow bg-glow-2" aria-hidden="true"></div>
+
+    <header class="topbar">
+        <div class="container topbar-inner">
+            <a href="index.php" class="brand">
+                <span class="brand-icon" aria-hidden="true">🎛️</span>
+                <div>
+                    <div class="brand-title">Host / KJ Control Deck</div>
+                    <div class="brand-sub" id="partyTitle"><?= htmlspecialchars($partyTitle, ENT_QUOTES, 'UTF-8') ?></div>
+                </div>
+            </a>
+
+            <nav class="nav-links">
+                <a href="index.php" class="btn btn-ghost btn-sm">🎤 Guest Page</a>
+                <a href="tv.php" class="btn btn-ghost btn-sm" target="_blank" rel="noopener">📺 TV View</a>
+                <button type="button" id="hostLogoutBtn" class="btn btn-outline btn-sm <?= $isHost ? '' : 'hidden' ?>">Sign Out</button>
+            </nav>
+        </div>
+    </header>
+
+    <main class="container main-content">
+        <!-- Login View -->
+        <section id="hostLoginView" class="login-shell <?= $isHost ? 'hidden' : '' ?>">
+            <div class="panel login-card">
+                <div class="login-icon">🔐</div>
+                <h1>Host Sign In</h1>
+                <p class="muted">Enter the KJ PIN to manage the stage, reorder singers, and update party settings.</p>
+                <form id="hostLoginForm" class="form-stack">
+                    <div class="form-group">
+                        <label for="hostPinInput">Host PIN</label>
+                        <input type="password" id="hostPinInput" name="pin" inputmode="numeric" placeholder="Enter PIN" required autofocus>
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-block">Unlock Host Panel</button>
+                </form>
+                <p class="hint-box">Default PIN in <code>config.php</code> is <strong>1234</strong>.</p>
+            </div>
+        </section>
+
+        <!-- Authenticated Host Dashboard -->
+        <div id="hostDashboard" class="<?= $isHost ? '' : 'hidden' ?>">
+            <!-- Stage Control Panel -->
+            <section class="stage-card host-stage" id="hostStageSection"></section>
+
+            <div class="content-grid host-grid">
+                <!-- Left/Main: Manage Queue -->
+                <div class="right-col">
+                    <section class="panel">
+                        <div class="panel-header queue-header">
+                            <div class="tab-group" role="tablist">
+                                <button type="button" class="tab-btn active" data-tab="upcoming">
+                                    Active Queue <span class="tab-count" id="upcomingTabCount">0</span>
+                                </button>
+                                <button type="button" class="tab-btn" data-tab="history">
+                                    History <span class="tab-count" id="historyTabCount">0</span>
+                                </button>
+                            </div>
+                            <div class="host-inline-actions">
+                                <button type="button" id="togglePauseBtn" class="btn btn-sm btn-outline">⏸️ Pause Queue</button>
+                            </div>
+                        </div>
+
+                        <div id="hostUpcomingList" class="queue-list"></div>
+                        <div id="hostHistoryList" class="queue-list hidden"></div>
+                    </section>
+                </div>
+
+                <!-- Right Sidebar: Quick Add + Settings + Tools -->
+                <div class="left-col">
+                    <section class="panel">
+                        <div class="panel-header">
+                            <h2>➕ Host Quick Add</h2>
+                            <span class="badge badge-subtle">Bypasses limits</span>
+                        </div>
+                        <form id="hostAddForm" class="form-stack" autocomplete="off">
+                            <div class="form-group">
+                                <label for="hostSingerInput">Singer *</label>
+                                <input type="text" id="hostSingerInput" name="singer" maxlength="60" placeholder="Singer name" required>
+                            </div>
+                            <div class="form-row">
+                                <div class="form-group">
+                                    <label for="hostTitleInput">Song Title *</label>
+                                    <input type="text" id="hostTitleInput" name="title" maxlength="100" placeholder="Song title" required>
+                                </div>
+                                <div class="form-group">
+                                    <label for="hostArtistInput">Artist</label>
+                                    <input type="text" id="hostArtistInput" name="artist" maxlength="80" placeholder="Artist">
+                                </div>
+                            </div>
+                            <div class="form-row">
+                                <div class="form-group">
+                                    <label for="hostKeyInput">Key / Note</label>
+                                    <input type="text" id="hostKeyInput" name="key_note" maxlength="40" value="Original Key">
+                                </div>
+                                <div class="form-group">
+                                    <label for="hostYoutubeInput">YouTube URL</label>
+                                    <input type="url" id="hostYoutubeInput" name="youtube_url" placeholder="Optional">
+                                </div>
+                            </div>
+                            <button type="submit" class="btn btn-primary btn-block">Add to Queue</button>
+                        </form>
+                    </section>
+
+                    <section class="panel">
+                        <div class="panel-header">
+                            <h2>⚙️ Room Settings</h2>
+                        </div>
+                        <form id="settingsForm" class="form-stack">
+                            <div class="form-group">
+                                <label for="settingTitle">Event / Party Title</label>
+                                <input type="text" id="settingTitle" name="party_title" maxlength="60" required>
+                            </div>
+                            <div class="form-group">
+                                <label for="settingAnnouncement">Banner / TV Announcement</label>
+                                <input type="text" id="settingAnnouncement" name="announcement" maxlength="160">
+                            </div>
+                            <div class="form-row">
+                                <div class="form-group">
+                                    <label for="settingMaxPerSinger">Max Songs / Singer (0 = unlimited)</label>
+                                    <input type="number" id="settingMaxPerSinger" name="max_per_singer" min="0" max="20">
+                                </div>
+                                <div class="form-group">
+                                    <label for="settingAvgMin">Avg Minutes / Song</label>
+                                    <input type="number" id="settingAvgMin" name="avg_song_minutes" min="1" max="15">
+                                </div>
+                            </div>
+                            <label class="checkbox-inline">
+                                <input type="checkbox" id="settingFairRotation" name="fair_rotation" checked>
+                                <span><strong>Fair-Play Round-Robin</strong> (rotate singers so newcomers don't wait behind back-to-back songs)</span>
+                            </label>
+                            <button type="submit" class="btn btn-secondary btn-block">Save Settings</button>
+                        </form>
+                    </section>
+
+                    <section class="panel">
+                        <div class="panel-header">
+                            <h2>🧹 Queue Tools</h2>
+                        </div>
+                        <div class="tool-buttons">
+                            <button type="button" id="clearHistoryBtn" class="btn btn-outline btn-sm">Clear Sung History</button>
+                            <button type="button" id="resetQueueBtn" class="btn btn-danger btn-sm">Reset Entire Queue</button>
+                        </div>
+                    </section>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- Edit Song Modal -->
+    <div id="editModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
+        <div class="modal-backdrop" data-close-modal></div>
+        <div class="modal-card">
+            <div class="modal-header">
+                <h3 id="editModalTitle">Edit Queue Entry</h3>
+                <button type="button" class="icon-btn" data-close-modal aria-label="Close">✕</button>
+            </div>
+            <form id="editSongForm" class="form-stack">
+                <input type="hidden" id="editId" name="id">
+                <div class="form-group">
+                    <label for="editSinger">Singer *</label>
+                    <input type="text" id="editSinger" name="singer" maxlength="60" required>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="editTitle">Song Title *</label>
+                        <input type="text" id="editTitle" name="title" maxlength="100" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="editArtist">Artist</label>
+                        <input type="text" id="editArtist" name="artist" maxlength="80">
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="editKey">Key / Note</label>
+                        <input type="text" id="editKey" name="key_note" maxlength="40">
+                    </div>
+                    <div class="form-group">
+                        <label for="editYoutube">YouTube URL</label>
+                        <input type="url" id="editYoutube" name="youtube_url">
+                    </div>
+                </div>
+                <div class="modal-actions">
+                    <button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
+                    <button type="submit" class="btn btn-primary">Save Changes</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- YouTube Preview Modal -->
+    <div id="videoModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="videoModalTitle">
+        <div class="modal-backdrop" data-close-modal></div>
+        <div class="modal-card modal-video">
+            <div class="modal-header">
+                <h3 id="videoModalTitle">Karaoke Video</h3>
+                <button type="button" class="icon-btn" data-close-modal aria-label="Close">✕</button>
+            </div>
+            <div class="video-frame-wrap" id="videoFrameWrap"></div>
+        </div>
+    </div>
+
+    <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+    <script>
+        window.__INITIAL_KARAOKE__ = <?= $initialPayload ?>;
+    </script>
+    <script src="assets/js/app.js"></script>
+</body>
+</html>
